@@ -29,6 +29,7 @@ To rebuild the table from your own installation:
    .\tools\Import-GameData.ps1 -AchievementCsv .\tmp\Achievement.csv
    ```
 
+The table may be UTF-8 (with or without BOM) or UTF-16 (with or without BOM, as Excel writes it).
 The script writes `data/achievement-slots.csv` in the same format, and prints how many
 counters it found. If a game update changes the table, re-run it.
 

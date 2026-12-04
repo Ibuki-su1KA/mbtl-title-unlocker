@@ -1,6 +1,6 @@
 # MBTL 称号解锁器 · MELTY BLOOD: TYPE LUMINA Title Unlocker
 
-<!-- 发布前：把下面三处 USER 换成你的 GitHub 用户名（或组织名），badge 才会指向你的仓库 -->
+<!-- 发布前：把下面这一行的两处 USER 换成你的 GitHub 用户名（或组织名），badge 才会指向你的仓库 -->
 [![build](https://github.com/USER/mbtl-title-unlocker/actions/workflows/build.yml/badge.svg)](https://github.com/USER/mbtl-title-unlocker/actions/workflows/build.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-lightgrey)
@@ -86,7 +86,7 @@ verify      : 578 of 578 counters readable at target value
 | `unlock <save>` | 一键解锁（默认读 `data\achievement-slots.csv`） |
 | `info <save> [--table <csv>]` | 存档版本、密钥流置信度、每个角色的成就百分比与进度 |
 | `patch <save> <off> <value>` | 改单个字段，`--bytes 1/2/4/8`、`--be`（大端） |
-| `backup <save>` / `backups <save>` / `restore <save>` | 备份 / 列出备份 / 还原（默认最近一份） |
+| `backup <save>` / `backups <save>` / `restore <save>` | 备份 / 列出备份 / 还原（默认最近一份），三者都支持 `--dry-run` |
 | `derive <save> [--out key.bin]` | 只还原密钥流，不动存档 |
 | `decrypt` / `dump` / `diff` | 解密、十六进制查看、两份存档对比（研究用） |
 | `selftest` | 离线自测，不需要游戏和真存档 |
@@ -211,7 +211,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Tests.ps1
 
 测试不需要游戏、不需要真存档：`MBTLSave selftest` 会现场造一份「已知密钥流的合成存档」，
 跑完整的解锁流程并逐项断言（密钥流还原、大小不变、只抬高不降低、幂等、备份与还原、大端字节序、
-COM 槽位、记录越界、同秒备份、写后校验严格性、畸形 CSV、弱密钥流拒写、只读存档还原、不等长 diff、并发互斥、预览一致性、进程检查 fail-closed 等，共 97 项）。CI 在 windows-latest 上跑同一套。
+COM 槽位、记录越界、同秒备份、写后校验严格性、畸形 CSV、弱密钥流拒写、只读存档还原、不等长 diff、并发互斥、预览一致性、进程检查 fail-closed、全命令 dry-run、未知选项拒绝、UTF-16 表等，共 114 项）。CI 在 windows-latest 上跑同一套。
 
 ## 目录结构
 

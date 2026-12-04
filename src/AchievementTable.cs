@@ -82,7 +82,7 @@ namespace MbtlTitleUnlocker
 
             Dictionary<string, SlotEntry> byKey = new Dictionary<string, SlotEntry>();
             List<string> order = new List<string>();
-            string[] lines = File.ReadAllLines(path);
+string[] lines = ReadAllLinesSmart(path);
 
             for (int lineNumber = 0; lineNumber < lines.Length; lineNumber++)
             {
@@ -123,6 +123,35 @@ namespace MbtlTitleUnlocker
             List<SlotEntry> result = new List<SlotEntry>(order.Count);
             foreach (string key in order) result.Add(byKey[key]);
             return result;
+        }
+
+        /// <summary>
+        /// Reads a text file as UTF-8 or UTF-16. Excel writes "Unicode text" as UTF-16 LE with a
+        /// BOM, and some editors drop the BOM; both used to come back as garbage and the table
+        /// looked empty.
+        /// </summary>
+        private static string[] ReadAllLinesSmart(string path)
+        {
+            byte[] bytes = File.ReadAllBytes(path);
+            string text;
+
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+                text = System.Text.Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+            else if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+                text = System.Text.Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+            else if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+                text = System.Text.Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+            else
+            {
+                int zeros = 0;
+                for (int i = 0; i < bytes.Length; i++) if (bytes[i] == 0) zeros++;
+                // UTF-16 without a BOM shows a zero byte in every other position.
+                text = zeros > bytes.Length / 4
+                    ? System.Text.Encoding.Unicode.GetString(bytes)
+                    : System.Text.Encoding.UTF8.GetString(bytes);
+            }
+
+            return text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
         }
 
         /// <summary>Minimal CSV split: double quotes group a field, "" inside quotes is a literal quote.</summary>

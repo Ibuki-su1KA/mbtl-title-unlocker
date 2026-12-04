@@ -6,7 +6,7 @@ namespace MbtlTitleUnlocker
     internal static class Program
     {
         internal const string ToolName = "MBTLSave";
-        internal const string ToolVersion = "1.0.4";
+        internal const string ToolVersion = "1.0.5";
 
         private static int Main(string[] args)
         {
@@ -90,9 +90,9 @@ Console.WriteLine("                             unreliable (not recommended).");
             Console.WriteLine("  info <save> [--table <csv>]      Show version, keystream confidence and per character progress.");
             Console.WriteLine("  patch <save> <off> <value>       Write one field. Options: --bytes 1|2|4|8, --be, --dry-run,");
             Console.WriteLine("                                   --no-backup, --backup-dir <dir>, --force.");
-            Console.WriteLine("  backup <save> [--dir <dir>]      Copy the save into the backup folder now.");
+            Console.WriteLine("  backup <save> [--dir <dir>] [--dry-run]     Copy the save into the backup folder now.");
             Console.WriteLine("  backups <save> [--dir <dir>]     List the backups of this save.");
-            Console.WriteLine("  restore <save> [--file <bak>]    Put a backup back (default: the most recent one).");
+            Console.WriteLine("  restore <save> [--file <bak>] [--dry-run]   Put a backup back (default: the most recent one).");
 Console.WriteLine("      --include-safety       Also consider the copies taken before a restore as candidates.");
             Console.WriteLine("  derive <save> [--period 512] [--out key.bin]");
             Console.WriteLine("                                   Recover the repeating keystream.");
@@ -106,6 +106,8 @@ Console.WriteLine("      --include-safety       Also consider the copies taken b
             Console.WriteLine("  * Close the game first: it rewrites the save on exit.");
             Console.WriteLine("  * Turn off Steam Cloud for this game while testing, or the cloud copy may win.");
             Console.WriteLine("  * Every write creates a timestamped backup outside the game folder.");
+Console.WriteLine("  * --dry-run is accepted by every command that could write, and writes nothing.");
+Console.WriteLine("  * Unknown options are an error (they used to be ignored silently).");
             Console.WriteLine("  * Single player / offline use only.");
         }
     }

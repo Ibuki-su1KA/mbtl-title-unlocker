@@ -88,8 +88,27 @@ namespace MbtlTitleUnlocker
             return true;
         }
 
-        public string RequirePositional(int index, string what)
+        /// <summary>
+        /// Refuses options the command does not implement. Without this a flag such as
+        /// --dry-run on a command that never implemented it was accepted and silently ignored,
+        /// which looks exactly like "the preview ran".
+        /// </summary>
+        public void AssertKnownOptions(params string[] allowed)
         {
+            foreach (string name in _options.Keys)
+            {
+                bool known = false;
+                foreach (string candidate in allowed)
+                {
+                    if (string.Equals(candidate, name, StringComparison.OrdinalIgnoreCase)) { known = true; break; }
+                }
+                if (!known)
+                    throw new UsageException("--" + name + " is not an option of this command (known: --" +
+                        string.Join(", --", allowed) + ")");
+            }
+        }
+
+        public string RequirePositional(int index, string what)        {
             if (_positional.Count <= index)
                 throw new UsageException("missing " + what);
             return _positional[index];

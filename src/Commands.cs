@@ -19,6 +19,8 @@ namespace MbtlTitleUnlocker
 
         private static int UnlockCore(CommandLine cl)
         {
+            cl.AssertKnownOptions("period", "max-value", "com-value", "no-com", "dry-run", "no-backup",
+                                  "verbose", "backup-dir", "force", "table");
             string savePath = cl.RequirePositional(0, "save file path");
             int period = cl.GetInt("period", SaveFile.DefaultPeriod);
             int maxValue = cl.GetInt("max-value", 255);
@@ -78,9 +80,11 @@ namespace MbtlTitleUnlocker
                 Console.WriteLine();
                 Console.WriteLine("dry run - nothing was written.");
                 WarnIfLowConfidence(save);
-                // A preview always exits 0; the note keeps it honest about what a real run does.
-                if (save.WeakPositions.Length > 0 && !cl.GetBool("force", false))
-                    Console.WriteLine("note        : a real run would refuse - the keystream looks unreliable (see unlock's message).");
+                // A preview always exits 0, so the note has to state exactly what a real run
+                // would do - including the two cases where a real run refuses.
+                string predicted = PredictRefusal(save, plan, cl.GetBool("force", false));
+                if (predicted != null)
+                    Console.WriteLine("note        : a real run would refuse - " + predicted + ".");
                 return 0;
             }
 
@@ -158,6 +162,24 @@ namespace MbtlTitleUnlocker
         }
 
         /// <summary>
+        /// The single place that decides "a real unlock run would refuse, and why". Used both
+        /// by the dry-run note and (indirectly) by the real run, so a preview can never promise
+        /// something the real run then contradicts.
+        /// </summary>
+        private static string PredictRefusal(SaveFile save, UnlockPlan plan, bool force)
+        {
+            if (plan.Addressable == 0 && plan.OutOfRange > 0)
+                return "no counter could be addressed in this file - it looks too small or truncated";
+
+            if (plan.HasChanges && save.WeakPositions.Length > 0 && !force)
+                return string.Format(CultureInfo.InvariantCulture,
+                    "the keystream looks unreliable ({0} position(s) below {1:F2}, weakest {2:F4})",
+                    save.WeakPositions.Length, SaveFile.WeakPositionThreshold, save.MinConfidence);
+
+            return null;
+        }
+
+        /// <summary>
         /// Shared gate for every command that writes: a keystream byte derived from a weak
         /// position may be wrong, and the post write check cannot tell (it uses the same key).
         /// Returns true when the write was refused.
@@ -203,6 +225,7 @@ namespace MbtlTitleUnlocker
         // ------------------------------------------------------------------ info
         public static int Info(CommandLine cl)
         {
+            cl.AssertKnownOptions("period", "table");
             string savePath = cl.RequirePositional(0, "save file path");
             int period = cl.GetInt("period", SaveFile.DefaultPeriod);
             SaveFile save = SaveFile.Load(savePath, period);
@@ -264,6 +287,7 @@ namespace MbtlTitleUnlocker
 
         private static int PatchCore(CommandLine cl)
         {
+            cl.AssertKnownOptions("bytes", "be", "dry-run", "no-backup", "period", "backup-dir", "force");
             string savePath = cl.RequirePositional(0, "save file path");
             string offsetText = cl.RequirePositional(1, "offset (decimal or 0x hex)");
             string valueText = cl.RequirePositional(2, "value (decimal or 0x hex)");
@@ -378,15 +402,26 @@ namespace MbtlTitleUnlocker
 
         private static int BackupNowCore(CommandLine cl)
         {
+            cl.AssertKnownOptions("dir", "dry-run");
             string savePath = cl.RequirePositional(0, "save file path");
             if (!File.Exists(savePath)) throw new FileNotFoundException("save file not found: " + savePath);
-            string path = Backup.Create(savePath, cl.GetString("dir", null), "bak");
+            string directory = cl.GetString("dir", null);
+
+            if (cl.GetBool("dry-run", false))
+            {
+                Console.WriteLine("would create: " + Backup.PreviewTarget(savePath, directory, "bak"));
+                Console.WriteLine("dry run - nothing was written.");
+                return 0;
+            }
+
+            string path = Backup.Create(savePath, directory, "bak");
             Console.WriteLine("backup      : " + path);
             return 0;
         }
 
         public static int BackupList(CommandLine cl)
         {
+            cl.AssertKnownOptions("dir");
             string savePath = cl.RequirePositional(0, "save file path");
             string directory = cl.GetString("dir", null);
             List<string> files = Backup.List(savePath, directory);
@@ -414,6 +449,7 @@ namespace MbtlTitleUnlocker
 
         private static int RestoreCore(CommandLine cl)
         {
+            cl.AssertKnownOptions("dir", "file", "include-safety", "force", "period", "dry-run");
             string savePath = cl.RequirePositional(0, "save file path");
             string directory = cl.GetString("dir", null);
             string backupPath = cl.GetString("file", null);
@@ -430,6 +466,16 @@ namespace MbtlTitleUnlocker
             if (string.Equals(Path.GetFullPath(backupPath), Path.GetFullPath(savePath), StringComparison.OrdinalIgnoreCase))
             {
                 Console.WriteLine("nothing to do - the backup and the save are the same file.");
+                return 0;
+            }
+
+            if (cl.GetBool("dry-run", false))
+            {
+                Console.WriteLine("would restore: " + backupPath);
+                Console.WriteLine("           -> " + Path.GetFullPath(savePath));
+                if (File.Exists(savePath))
+                    Console.WriteLine("would keep the current save as a safety copy first");
+                Console.WriteLine("dry run - nothing was written.");
                 return 0;
             }
 
@@ -468,6 +514,7 @@ namespace MbtlTitleUnlocker
         // ------------------------------------------------------------------ format research
         public static int Derive(CommandLine cl)
         {
+            cl.AssertKnownOptions("period", "out");
             string savePath = cl.RequirePositional(0, "save file path");
             int period = cl.GetInt("period", SaveFile.DefaultPeriod);
             string outPath = cl.GetString("out", null);
@@ -493,6 +540,7 @@ namespace MbtlTitleUnlocker
 
         public static int Decrypt(CommandLine cl)
         {
+            cl.AssertKnownOptions("encrypt");
             string savePath = cl.RequirePositional(0, "save file path");
             string keyPath = cl.RequirePositional(1, "keystream file");
             bool encrypt = cl.GetBool("encrypt", false);
@@ -509,6 +557,7 @@ namespace MbtlTitleUnlocker
 
         public static int Dump(CommandLine cl)
         {
+            cl.AssertKnownOptions("period");
             string savePath = cl.RequirePositional(0, "save file path");
             string offsetText = cl.RequirePositional(1, "offset");
             string lengthText = cl.RequirePositional(2, "length");
@@ -536,6 +585,7 @@ namespace MbtlTitleUnlocker
 
         public static int Diff(CommandLine cl)
         {
+            cl.AssertKnownOptions("period", "max-gap");
             string pathA = cl.RequirePositional(0, "first save");
             string pathB = cl.RequirePositional(1, "second save");
             int period = cl.GetInt("period", SaveFile.DefaultPeriod);

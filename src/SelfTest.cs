@@ -18,6 +18,7 @@ namespace MbtlTitleUnlocker
 
         public static int Run(CommandLine cl)
         {
+            cl.AssertKnownOptions("keep");
             bool keep = cl.GetBool("keep", false);
             string workDirectory = Path.Combine(Path.GetTempPath(), "mbtlsave-selftest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(workDirectory);
@@ -50,6 +51,11 @@ namespace MbtlTitleUnlocker
                 TestRestoreSelfIsNoOp(workDirectory);
                 TestSaveLockIsExclusive(workDirectory);
                 TestGameCheckFailsClosed();
+                TestEveryCommandHonoursDryRun(workDirectory);
+                TestUnknownOptionsAreRejected(workDirectory);
+                TestDryRunPredictsTruncatedFile(workDirectory);
+                TestBackupListFindsAliasedPath(workDirectory);
+                TestCsvEncodings(workDirectory);
                 TestShippedTable();
             }
             catch (Exception ex)
@@ -485,11 +491,15 @@ namespace MbtlTitleUnlocker
             return path;
         }
 
-        /// <summary>Synthetic save where one keystream position is not clearly dominant.</summary>
+        /// <summary>
+        /// Synthetic save where one keystream position is not clearly dominant. The position is
+        /// 400 - inside a page but outside the slot the tests then use, so "the weak byte" and
+        /// "the counter under test" cannot mask each other.
+        /// </summary>
         private static string NewWeakSave(string directory, string name, int dominant, int other)
         {
             byte[] cipher = SaveFile.Xor(BuildSyntheticPlaintext(), BuildSyntheticKey());
-            const int weakPosition = 265;
+            const int weakPosition = 400;
             int blocks = cipher.Length / SaveFile.DefaultPeriod;
             for (int block = 0; block < blocks; block++)
                 cipher[block * SaveFile.DefaultPeriod + weakPosition] = (byte)(block < dominant ? 0x42 : 0x01);
@@ -588,7 +598,7 @@ namespace MbtlTitleUnlocker
             string path = NewWeakSave(directory, "_savedata1.dat", 120, 24);
             SaveFile save = SaveFile.Load(path, SaveFile.DefaultPeriod);
             bool positionWeak = false;
-            foreach (int position in save.WeakPositions) if (position == 265) positionWeak = true;
+            foreach (int position in save.WeakPositions) if (position == 400) positionWeak = true;
 
             Check("a 0.8333 position is not treated as weak", !positionWeak);
         }
@@ -613,6 +623,155 @@ namespace MbtlTitleUnlocker
                 code == 0 && output.IndexOf("are the same file", StringComparison.Ordinal) >= 0);
             Check("restoring onto itself changes nothing", SameBytes(before, File.ReadAllBytes(path)));
             Check("restoring onto itself creates no backup", !Directory.Exists(backupDirectory));
+        }
+
+        /// <summary>Every command that can write must treat --dry-run as "write nothing".</summary>
+        private static void TestEveryCommandHonoursDryRun(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "dryall");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+            byte[] before = File.ReadAllBytes(path);
+            string backupDirectory = Path.Combine(directory, "backs");
+
+            string output;
+            int backupCode = Capture(delegate
+            {
+                return Commands.BackupNow(CommandLine.Parse(new string[] { path, "--dir", backupDirectory, "--dry-run" }));
+            }, out output);
+            Check("backup --dry-run exits 0", backupCode == 0);
+            Check("backup --dry-run creates nothing", !Directory.Exists(backupDirectory));
+            Check("backup --dry-run says what it would create",
+                output.IndexOf("would create", StringComparison.Ordinal) >= 0);
+
+            // a real backup first, so restore has something to point at
+            string realBackup;
+            Capture(delegate
+            {
+                return Commands.BackupNow(CommandLine.Parse(new string[] { path, "--dir", backupDirectory }));
+            }, out output);
+            realBackup = Backup.Latest(path, backupDirectory, false);
+            Check("a real backup was made for the restore test", realBackup != null && File.Exists(realBackup));
+
+            // change the save, then preview a restore
+            Bytes.WriteU16BE((SaveFile.Load(path, SaveFile.DefaultPeriod)).Plain, AchievementTable.SlotOffset(0, 2), 9);
+            File.WriteAllBytes(path, SaveFile.Xor(SaveFile.Load(path, SaveFile.DefaultPeriod).Plain, BuildSyntheticKey()));
+            byte[] modified = File.ReadAllBytes(path);
+
+            int restoreCode = Capture(delegate
+            {
+                return Commands.Restore(CommandLine.Parse(new string[] { path, "--dir", backupDirectory, "--dry-run" }));
+            }, out output);
+            Check("restore --dry-run exits 0", restoreCode == 0);
+            Check("restore --dry-run writes nothing", SameBytes(modified, File.ReadAllBytes(path)));
+            Check("restore --dry-run says what it would restore",
+                output.IndexOf("would restore", StringComparison.Ordinal) >= 0);
+            Check("restore --dry-run creates no safety copy",
+                Backup.List(path, backupDirectory).Count == 1);
+        }
+
+        /// <summary>A flag a command does not implement must be an error, not silently ignored.</summary>
+        private static void TestUnknownOptionsAreRejected(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "options");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+
+            bool rejected = false;
+            string output;
+            int code = Capture(delegate
+            {
+                try
+                {
+                    return Commands.BackupNow(CommandLine.Parse(new string[]
+                    { path, "--dir", Path.Combine(directory, "backs"), "--no-such-flag" }));
+                }
+                catch (UsageException)
+                {
+                    rejected = true;
+                    return 2;
+                }
+            }, out output);
+
+            Check("an unknown option is a usage error", rejected && code == 2);
+            Check("an unknown option creates nothing", !Directory.Exists(Path.Combine(directory, "backs")));
+        }
+
+        /// <summary>A preview of a file with no addressable counter must warn, like the real run does.</summary>
+        private static void TestDryRunPredictsTruncatedFile(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "truncated");
+            Directory.CreateDirectory(directory);
+
+            byte[] plain = new byte[16 * 512];
+            byte[] magic = System.Text.Encoding.ASCII.GetBytes(SaveFile.Magic + " ");
+            Array.Copy(magic, 0, plain, 0, magic.Length);
+            Bytes.WriteU32LE(plain, SaveFile.HeaderVersionOffset, 13);
+            Bytes.WriteU32LE(plain, SaveFile.HeaderMarkerOffset, SaveFile.HeaderMarker);
+            Bytes.WriteU32LE(plain, SaveFile.HeaderLengthOffset, plain.Length);
+            string path = Path.Combine(directory, "_savedata1.dat");
+            File.WriteAllBytes(path, SaveFile.Xor(plain, BuildSyntheticKey()));
+
+            string output;
+            int code;
+            try
+            {
+                code = Capture(delegate
+                {
+                    return Commands.Unlock(CommandLine.Parse(new string[]
+                    { path, "--table", WriteSmallTable(directory), "--no-com", "--dry-run" }));
+                }, out output);
+            }
+            catch (InvalidOperationException ex)
+            {
+                Check("truncated-file preview check skipped (game running)", ex.Message.IndexOf("MBTL.exe", StringComparison.Ordinal) >= 0);
+                return;
+            }
+
+            Check("preview of a truncated file still exits 0", code == 0);
+            Check("preview predicts that a real run would refuse",
+                output.IndexOf("no counter could be addressed", StringComparison.Ordinal) >= 0);
+        }
+
+        /// <summary>Backups must be found again even when the same file is named in another case.</summary>
+        private static void TestBackupListFindsAliasedPath(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "alias");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+            string backupDirectory = Path.Combine(directory, "backs");
+
+            Backup.Create(path, backupDirectory, "bak");
+
+            string alias = Path.Combine(directory, "_SAVEDATA1.DAT");
+            Check("the alias really points at the same file", File.Exists(alias));
+            Check("a differently cased path finds the backup",
+                Backup.List(Path.Combine(directory, "_SAVEDATA1.DAT"), backupDirectory).Count == 1);
+        }
+
+        /// <summary>Excel writes CSV as UTF-16; with and without a BOM both must load.</summary>
+        private static void TestCsvEncodings(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "encodings");
+            Directory.CreateDirectory(directory);
+
+            string body = "character,slot,count\r\n4,5,6\r\n";
+
+            string withBom = Path.Combine(directory, "utf16-bom.csv");
+            File.WriteAllText(withBom, body, System.Text.Encoding.Unicode);
+
+            string withoutBom = Path.Combine(directory, "utf16-nobom.csv");
+            File.WriteAllBytes(withoutBom, System.Text.Encoding.Unicode.GetBytes(body));
+
+            string utf8 = Path.Combine(directory, "utf8.csv");
+            File.WriteAllText(utf8, body, new System.Text.UTF8Encoding(true));
+
+            List<SlotEntry> a = AchievementTable.Load(withBom);
+            List<SlotEntry> b = AchievementTable.Load(withoutBom);
+            List<SlotEntry> c = AchievementTable.Load(utf8);
+            Check("UTF-16 with BOM loads", a.Count == 1 && a[0].Slot == 5 && a[0].Count == 6);
+            Check("UTF-16 without BOM loads", b.Count == 1 && b[0].Slot == 5 && b[0].Count == 6);
+            Check("UTF-8 with BOM loads", c.Count == 1 && c[0].Slot == 5 && c[0].Count == 6);
         }
 
         /// <summary>

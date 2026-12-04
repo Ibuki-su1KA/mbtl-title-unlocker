@@ -66,8 +66,10 @@ namespace MbtlTitleUnlocker
             string root = Root(directoryOverride);
             if (!Directory.Exists(root)) return found;
 
-            string prefix = FileNamePrefix(savePath) + ".";
-            foreach (string file in Directory.GetFiles(root, prefix + "*"))
+            // Match on the path hash only: the file name in the pattern would break for the
+            // same save reached through another spelling (8.3 short name, different case).
+            string pattern = "*." + PathHash(savePath) + ".*";
+            foreach (string file in Directory.GetFiles(root, pattern))
             {
                 string name = Path.GetFileName(file);
                 if (name.IndexOf(".bak_", StringComparison.Ordinal) >= 0 ||
@@ -78,6 +80,18 @@ namespace MbtlTitleUnlocker
             }
             found.Sort(StringComparer.OrdinalIgnoreCase);
             return found;
+        }
+
+        /// <summary>Name a backup would get right now, without creating anything.</summary>
+        public static string PreviewTarget(string savePath, string directoryOverride, string tag)
+        {
+            string root = Root(directoryOverride);
+            string suffix = string.IsNullOrEmpty(tag) ? "bak" : tag;
+            string baseName = FileNamePrefix(savePath) + "." + suffix + "_" + Timestamp();
+            string target = Path.Combine(root, baseName);
+            for (int edition = 2; File.Exists(target); edition++)
+                target = Path.Combine(root, baseName + "_" + edition.ToString(CultureInfo.InvariantCulture));
+            return target;
         }
 
         /// <summary>
@@ -167,6 +181,15 @@ namespace MbtlTitleUnlocker
 
         private static string FileNamePrefix(string savePath)
         {
+            return Path.GetFileName(savePath) + "." + PathHash(savePath);
+        }
+
+        /// <summary>
+        /// FNV-1a of the normalised full path. Used both for the backup name and, on its own,
+        /// for matching backups, so a path alias still finds the files it created.
+        /// </summary>
+        private static string PathHash(string savePath)
+        {
             string full = Path.GetFullPath(savePath).ToLowerInvariant();
             uint hash = 2166136261;                     // FNV-1a
             foreach (char c in full)
@@ -174,7 +197,7 @@ namespace MbtlTitleUnlocker
                 hash ^= c;
                 hash *= 16777619;
             }
-            return Path.GetFileName(savePath) + "." + hash.ToString("x8", CultureInfo.InvariantCulture);
+            return hash.ToString("x8", CultureInfo.InvariantCulture);
         }
 
         private static string Timestamp()
