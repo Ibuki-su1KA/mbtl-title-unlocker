@@ -17,6 +17,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# PowerShell 7.4+ turns any native stderr output into a terminating error while
+# ErrorActionPreference is Stop. csc and MBTLSave.exe write diagnostics to stderr on
+# purpose, so keep native stderr as plain data (no-op on Windows PowerShell 5.1).
+$PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'bin\MBTLSave.exe'
 $failures = 0

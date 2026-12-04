@@ -23,6 +23,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# PowerShell 7.4+ turns any native stderr output into a terminating error while
+# ErrorActionPreference is Stop. csc and MBTLSave.exe write diagnostics to stderr on
+# purpose, so keep native stderr as plain data (no-op on Windows PowerShell 5.1).
+$PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 function Find-CSharpCompiler {
@@ -31,8 +36,12 @@ function Find-CSharpCompiler {
         (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'),
         (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v3.5\csc.exe')
     )
+    Write-Host ("pwsh       : " + $PSVersionTable.PSVersion)
+    Write-Host ("WINDIR     : " + $env:WINDIR)
     foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate) { return $candidate }
+        $exists = Test-Path -LiteralPath $candidate
+        Write-Host ("candidate  : {0} -> {1}" -f $candidate, $(if ($exists) { "found" } else { "missing" }))
+        if ($exists) { return $candidate }
     }
     $onPath = Get-Command 'csc.exe' -ErrorAction SilentlyContinue
     if ($onPath) { return $onPath.Source }
