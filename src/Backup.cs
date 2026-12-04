@@ -106,13 +106,29 @@ namespace MbtlTitleUnlocker
             return best;
         }
 
-        /// <summary>True when <paramref name="candidate"/> was taken after <paramref name="other"/>.</summary>
+        /// <summary>
+        /// True when <paramref name="candidate"/> was taken after <paramref name="other"/>.
+        /// Order: name timestamp, then the "_2/_3" edition, then the real creation time - a
+        /// backup and a safety copy made in the same second share the first two keys.
+        /// </summary>
         public static bool CompareNewer(string candidate, string other)
         {
             DateTime left = TimestampOf(candidate);
             DateTime right = TimestampOf(other);
             if (left != right) return left > right;
-            return EditionOf(candidate) > EditionOf(other);
+
+            int leftEdition = EditionOf(candidate);
+            int rightEdition = EditionOf(other);
+            if (leftEdition != rightEdition) return leftEdition > rightEdition;
+
+            return CreatedUtc(candidate) > CreatedUtc(other);
+        }
+
+        private static DateTime CreatedUtc(string path)
+        {
+            try { return File.GetCreationTimeUtc(path); }
+            catch (IOException) { return DateTime.MinValue; }
+            catch (UnauthorizedAccessException) { return DateTime.MinValue; }
         }
 
         /// <summary>The "1, 2, 3..." suffix used when several backups land in the same second.</summary>

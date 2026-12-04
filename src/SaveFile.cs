@@ -46,7 +46,7 @@ namespace MbtlTitleUnlocker
         /// <summary>Positions whose confidence is below <see cref="WeakPositionThreshold"/>, lowest first.</summary>
         public int[] WeakPositions { get; private set; }
 
-        public const double WeakPositionThreshold = 0.85;
+        public const double WeakPositionThreshold = 0.80;
 
         public long Version { get { return Bytes.ReadU32LE(_plain, HeaderVersionOffset); } }
         public long StoredLength { get { return Bytes.ReadU32LE(_plain, HeaderLengthOffset); } }
@@ -179,7 +179,8 @@ namespace MbtlTitleUnlocker
         /// </summary>
         public static void WriteAtomic(string path, byte[] data)
         {
-            string temp = path + ".mbtlsave.tmp";
+            // Unique per call: a fixed name let two processes write into the same temp file.
+            string temp = path + ".mbtlsave." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp";
             File.WriteAllBytes(temp, data);
 
             bool targetWasReadOnly = false;

@@ -43,6 +43,11 @@ namespace MbtlTitleUnlocker
                 TestDiffNoticesLengthDifference(workDirectory);
                 TestDiffDoesNotWrapAtDifferentLengths(workDirectory);
                 TestWeakKeystreamIsDetected(workDirectory);
+                TestDryRunIsConsistentUnderWeakKeystream(workDirectory);
+                TestNoOpRunSkipsWeakKeystreamGate(workDirectory);
+                TestThresholdToleratesRealSaveNoise(workDirectory);
+                TestRestoreSelfIsNoOp(workDirectory);
+                TestSaveLockIsExclusive(workDirectory);
                 TestShippedTable();
             }
             catch (Exception ex)
@@ -92,6 +97,9 @@ namespace MbtlTitleUnlocker
         // ------------------------------------------------------------ fixture
         private const int SyntheticPages = AchievementTable.RecordsStartPage +
                                           AchievementTable.PagesPerCharacter * (AchievementTable.MaxCharacter + 1) + 8;
+
+        /// <summary>Blocks per synthetic save, i.e. the number of 512 byte pages.</summary>
+        private const int SavePageCount = SyntheticPages;
 
         private static byte[] BuildSyntheticPlaintext()
         {
@@ -473,6 +481,169 @@ namespace MbtlTitleUnlocker
             string path = Path.Combine(directory, "small-table.csv");
             File.WriteAllText(path, "character,slot,count\r\n0,1,50\r\n");
             return path;
+        }
+
+        /// <summary>Synthetic save where one keystream position is not clearly dominant.</summary>
+        private static string NewWeakSave(string directory, string name, int dominant, int other)
+        {
+            byte[] cipher = SaveFile.Xor(BuildSyntheticPlaintext(), BuildSyntheticKey());
+            const int weakPosition = 265;
+            int blocks = cipher.Length / SaveFile.DefaultPeriod;
+            for (int block = 0; block < blocks; block++)
+                cipher[block * SaveFile.DefaultPeriod + weakPosition] = (byte)(block < dominant ? 0x42 : 0x01);
+
+            string path = Path.Combine(directory, name);
+            File.WriteAllBytes(path, cipher);
+            return path;
+        }
+
+        /// <summary>Both previews must agree: exit 0, and both say a real run would refuse.</summary>
+        private static void TestDryRunIsConsistentUnderWeakKeystream(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "dryrun");
+            Directory.CreateDirectory(directory);
+            string path = NewWeakSave(directory, "_savedata1.dat", SavePageCount / 2, SavePageCount / 2);
+
+            string unlockOutput, patchOutput;
+            int unlockCode, patchCode;
+            try
+            {
+                unlockCode = Capture(delegate
+                {
+                    return Commands.Unlock(CommandLine.Parse(new string[]
+                    { path, "--table", WriteSmallTable(directory), "--no-com", "--dry-run" }));
+                }, out unlockOutput);
+
+                patchCode = Capture(delegate
+                {
+                    return Commands.Patch(CommandLine.Parse(new string[]
+                    { path, "0x5908", "100", "--bytes", "2", "--be", "--dry-run" }));
+                }, out patchOutput);
+            }
+            catch (InvalidOperationException ex)
+            {
+                Check("dry run consistency check skipped (game running)", ex.Message.IndexOf("MBTL.exe", StringComparison.Ordinal) >= 0);
+                return;
+            }
+
+            Check("unlock --dry-run exits 0 on a weak keystream", unlockCode == 0);
+            Check("patch --dry-run exits 0 on a weak keystream", patchCode == 0);
+            Check("both previews say a real run would refuse",
+                unlockOutput.IndexOf("a real run would refuse", StringComparison.Ordinal) >= 0 &&
+                patchOutput.IndexOf("a real run would refuse", StringComparison.Ordinal) >= 0);
+            Check("previews create no backup", !Directory.Exists(Path.Combine(directory, "backs")));
+        }
+
+        /// <summary>A run with nothing to write must not be blocked by the keystream gate.</summary>
+        private static void TestNoOpRunSkipsWeakKeystreamGate(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "noop");
+            Directory.CreateDirectory(directory);
+
+            // counters already at target, but one keystream position looks shaky
+            byte[] plain = BuildSyntheticPlaintext();
+            Bytes.WriteU16BE(plain, AchievementTable.SlotOffset(0, 1), 50);
+            byte[] cipher = SaveFile.Xor(plain, BuildSyntheticKey());
+            int blocks = cipher.Length / SaveFile.DefaultPeriod;
+            // position 400 (page offset 0x190, slot 69) overlaps nothing in the small table
+            for (int block = 0; block < blocks; block++)
+                cipher[block * SaveFile.DefaultPeriod + 400] = (byte)(block % 256);
+            string path = Path.Combine(directory, "_savedata1.dat");
+            File.WriteAllBytes(path, cipher);
+
+            SaveFile save = SaveFile.Load(path, SaveFile.DefaultPeriod);
+            Check("no-op fixture really has a weak position", save.WeakPositions.Length > 0);
+
+            string output;
+            int code;
+            try
+            {
+                code = Capture(delegate
+                {
+                    return Commands.Unlock(CommandLine.Parse(new string[]
+                    { path, "--table", WriteSmallTable(directory), "--no-com", "--backup-dir", Path.Combine(directory, "backs") }));
+                }, out output);
+            }
+            catch (InvalidOperationException ex)
+            {
+                Check("no-op gate check skipped (game running)", ex.Message.IndexOf("MBTL.exe", StringComparison.Ordinal) >= 0);
+                return;
+            }
+
+            Check("a no-op run is not blocked by the gate", code == 0);
+            Check("a no-op run reports nothing to do", output.IndexOf("nothing to do", StringComparison.Ordinal) >= 0);
+        }
+
+        /// <summary>The threshold must sit below what real saves achieve (0.906 / 0.922).</summary>
+        private static void TestThresholdToleratesRealSaveNoise(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "threshold");
+            Directory.CreateDirectory(directory);
+
+            Check("threshold is 0.80", Math.Abs(SaveFile.WeakPositionThreshold - 0.80) < 0.0001);
+
+            // 120 of 144 blocks dominate -> 0.8333, the value a 73,728 byte archive produced
+            string path = NewWeakSave(directory, "_savedata1.dat", 120, 24);
+            SaveFile save = SaveFile.Load(path, SaveFile.DefaultPeriod);
+            bool positionWeak = false;
+            foreach (int position in save.WeakPositions) if (position == 265) positionWeak = true;
+
+            Check("a 0.8333 position is not treated as weak", !positionWeak);
+        }
+
+        /// <summary>Restoring a file onto itself must be a harmless no-op, not a write.</summary>
+        private static void TestRestoreSelfIsNoOp(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "selfrestore");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+            byte[] before = File.ReadAllBytes(path);
+            string backupDirectory = Path.Combine(directory, "backs");
+
+            string output;
+            int code = Capture(delegate
+            {
+                return Commands.Restore(CommandLine.Parse(new string[]
+                { path, "--file", path, "--dir", backupDirectory }));
+            }, out output);
+
+            Check("restoring onto itself reports nothing to do",
+                code == 0 && output.IndexOf("are the same file", StringComparison.Ordinal) >= 0);
+            Check("restoring onto itself changes nothing", SameBytes(before, File.ReadAllBytes(path)));
+            Check("restoring onto itself creates no backup", !Directory.Exists(backupDirectory));
+        }
+
+        /// <summary>Two instances must not edit one save at the same time.</summary>
+        private static void TestSaveLockIsExclusive(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "lock");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+
+            Exception secondAttempt = null;
+            using (SaveLock.Acquire(path))
+            {
+                System.Threading.Thread worker = new System.Threading.Thread(delegate()
+                {
+                    try
+                    {
+                        using (SaveLock.Acquire(path, TimeSpan.FromMilliseconds(200))) { }
+                    }
+                    catch (Exception ex) { secondAttempt = ex; }
+                });
+                worker.IsBackground = true;
+                worker.Start();
+                worker.Join(5000);
+            }
+
+            Check("a second instance is refused while the lock is held",
+                secondAttempt is InvalidOperationException);
+            Check("the refusal mentions the other instance",
+                secondAttempt != null && secondAttempt.Message.IndexOf("another MBTLSave instance", StringComparison.Ordinal) >= 0);
+
+            bool reacquired = false;
+            using (SaveLock.Acquire(path, TimeSpan.FromMilliseconds(500))) { reacquired = true; }
+            Check("the lock is released again", reacquired);
         }
 
         /// <summary>An 8 byte field must accept the full unsigned range, hex or decimal.</summary>

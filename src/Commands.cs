@@ -13,6 +13,12 @@ namespace MbtlTitleUnlocker
         // ------------------------------------------------------------------ unlock
         public static int Unlock(CommandLine cl)
         {
+            string target = cl.RequirePositional(0, "save file path");
+            using (SaveLock.Acquire(target)) return UnlockCore(cl);
+        }
+
+        private static int UnlockCore(CommandLine cl)
+        {
             string savePath = cl.RequirePositional(0, "save file path");
             int period = cl.GetInt("period", SaveFile.DefaultPeriod);
             int maxValue = cl.GetInt("max-value", 255);
@@ -72,14 +78,16 @@ namespace MbtlTitleUnlocker
                 Console.WriteLine();
                 Console.WriteLine("dry run - nothing was written.");
                 WarnIfLowConfidence(save);
+                // A preview always exits 0; the note keeps it honest about what a real run does.
+                if (save.WeakPositions.Length > 0 && !cl.GetBool("force", false))
+                    Console.WriteLine("note        : a real run would refuse - the keystream looks unreliable (see unlock's message).");
                 return 0;
             }
 
             // A keystream byte taken from the wrong byte value would write plausible looking
             // garbage, and the post write verification cannot notice (it uses the same key).
-            // So a weak position stops the write unless the caller insists.
-            if (RefuseWeakKeystream(save, cl.GetBool("force", false))) return 1;
-
+            // So a weak position stops the write unless the caller insists. It is only checked
+            // when something would actually be written: a no-op run has nothing to protect.
             if (!plan.HasChanges)
             {
                 Console.WriteLine();
@@ -94,6 +102,8 @@ namespace MbtlTitleUnlocker
                 WarnIfLowConfidence(save);
                 return 0;
             }
+
+            if (RefuseWeakKeystream(save, cl.GetBool("force", false))) return 1;
 
             string backupPath = null;
             if (noBackup)
@@ -248,6 +258,12 @@ namespace MbtlTitleUnlocker
         // ------------------------------------------------------------------ patch
         public static int Patch(CommandLine cl)
         {
+            string target = cl.RequirePositional(0, "save file path");
+            using (SaveLock.Acquire(target)) return PatchCore(cl);
+        }
+
+        private static int PatchCore(CommandLine cl)
+        {
             string savePath = cl.RequirePositional(0, "save file path");
             string offsetText = cl.RequirePositional(1, "offset (decimal or 0x hex)");
             string valueText = cl.RequirePositional(2, "value (decimal or 0x hex)");
@@ -285,10 +301,6 @@ namespace MbtlTitleUnlocker
                 throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture,
                     "offset 0x{0:X} + {1} bytes is outside the {2} byte save", offset, width, save.Plain.Length));
 
-            // patch writes too, so it gets the same keystream gate as unlock: a wrong key byte
-            // here would write plausible garbage into an arbitrary field.
-            if (RefuseWeakKeystream(save, cl.GetBool("force", false))) return 1;
-
             ulong before = bigEndian ? ReadBig(save.Plain, offset, width) : Bytes.ReadLEUnsigned(save.Plain, offset, width);
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "offset 0x{0:X}, width {1}, {2} endian", offset, width, bigEndian ? "big" : "little"));
@@ -298,8 +310,16 @@ namespace MbtlTitleUnlocker
             if (dryRun)
             {
                 Console.WriteLine("dry run - nothing was written.");
+                // Same wording as unlock, so a preview never disagrees with the real run.
+                if (save.WeakPositions.Length > 0 && !cl.GetBool("force", false))
+                    Console.WriteLine("note        : a real run would refuse - the keystream looks unreliable (see unlock's message).");
                 return 0;
             }
+
+            // patch writes too, so it gets the same keystream gate as unlock: a wrong key byte
+            // here would write plausible garbage into an arbitrary field. It runs after the
+            // dry-run return so previews behave identically in both commands.
+            if (RefuseWeakKeystream(save, cl.GetBool("force", false))) return 1;
 
             if (bigEndian) WriteBig(save.Plain, offset, value, width);
             else Bytes.WriteLE(save.Plain, offset, value, width);
@@ -352,6 +372,12 @@ namespace MbtlTitleUnlocker
         // ------------------------------------------------------------------ backup / restore
         public static int BackupNow(CommandLine cl)
         {
+            string target = cl.RequirePositional(0, "save file path");
+            using (SaveLock.Acquire(target)) return BackupNowCore(cl);
+        }
+
+        private static int BackupNowCore(CommandLine cl)
+        {
             string savePath = cl.RequirePositional(0, "save file path");
             if (!File.Exists(savePath)) throw new FileNotFoundException("save file not found: " + savePath);
             string path = Backup.Create(savePath, cl.GetString("dir", null), "bak");
@@ -382,6 +408,12 @@ namespace MbtlTitleUnlocker
 
         public static int Restore(CommandLine cl)
         {
+            string target = cl.RequirePositional(0, "save file path");
+            using (SaveLock.Acquire(target)) return RestoreCore(cl);
+        }
+
+        private static int RestoreCore(CommandLine cl)
+        {
             string savePath = cl.RequirePositional(0, "save file path");
             string directory = cl.GetString("dir", null);
             string backupPath = cl.GetString("file", null);
@@ -392,6 +424,14 @@ namespace MbtlTitleUnlocker
                     throw new InvalidOperationException("no backup found in " + Backup.Root(directory) + " for " + Path.GetFileName(savePath));
             }
             if (!File.Exists(backupPath)) throw new FileNotFoundException("backup not found: " + backupPath);
+
+            // Restoring a file onto itself is a no-op; say so instead of quietly making a
+            // safety copy and "restoring" the current state over itself.
+            if (string.Equals(Path.GetFullPath(backupPath), Path.GetFullPath(savePath), StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("nothing to do - the backup and the save are the same file.");
+                return 0;
+            }
 
             AssertGameClosed(cl.GetBool("force", false));
             int period = cl.GetInt("period", SaveFile.DefaultPeriod);
