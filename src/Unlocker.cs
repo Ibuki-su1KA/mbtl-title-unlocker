@@ -44,6 +44,9 @@ namespace MbtlTitleUnlocker
         public int TableEntries;
         public int ComChanges;
 
+        /// <summary>Table entries whose address landed inside a real record (satisfied or not).</summary>
+        public int Addressable;
+
         public bool HasChanges { get { return Changes.Count > 0; } }
 
         public static UnlockPlan Build(SaveFile save, IList<SlotEntry> entries, int maxValue, int comValue)
@@ -56,6 +59,7 @@ namespace MbtlTitleUnlocker
                 int target = Math.Min(entry.Count, maxValue);
                 int before;
                 if (!plan.TryRead(save, entry.Character, entry.Slot, out before)) { plan.OutOfRange++; continue; }
+                plan.Addressable++;
                 if (before >= target) { plan.AlreadySatisfied++; continue; }
                 plan.Changes.Add(new FieldPatch(
                     AchievementTable.SlotOffset(entry.Character, entry.Slot),

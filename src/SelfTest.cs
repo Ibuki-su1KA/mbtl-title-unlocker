@@ -34,8 +34,14 @@ namespace MbtlTitleUnlocker
                 TestVerifyIsStrict(workDirectory);
                 TestCsvQuoting(workDirectory);
                 TestPatchRejectsTooWideValue(workDirectory);
+                TestPatchAcceptsFullWidthValue(workDirectory);
+                TestPatchRefusesWeakKeystream(workDirectory);
                 TestRestoreValidatesBackupFirst(workDirectory);
+                TestRestoreHandlesReadOnlySave(workDirectory);
+                TestBackupLatestPrefersSameSecondEdition(workDirectory);
+                TestMixedOutOfRangeTableIsNotAnError(workDirectory);
                 TestDiffNoticesLengthDifference(workDirectory);
+                TestDiffDoesNotWrapAtDifferentLengths(workDirectory);
                 TestWeakKeystreamIsDetected(workDirectory);
                 TestShippedTable();
             }
@@ -467,6 +473,192 @@ namespace MbtlTitleUnlocker
             string path = Path.Combine(directory, "small-table.csv");
             File.WriteAllText(path, "character,slot,count\r\n0,1,50\r\n");
             return path;
+        }
+
+        /// <summary>An 8 byte field must accept the full unsigned range, hex or decimal.</summary>
+        private static void TestPatchAcceptsFullWidthValue(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "wide");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+
+            string output;
+            int code = Capture(delegate
+            {
+                return Commands.Patch(CommandLine.Parse(new string[]
+                { path, "0x100", "0xFFFFFFFFFFFFFFFF", "--bytes", "8", "--force", "--no-backup" }));
+            }, out output);
+
+            Check("patch accepts 0xFFFFFFFFFFFFFFFF in 8 bytes", code == 0);
+
+            // The file on disk is encrypted, so check the value through a decrypt.
+            SaveFile save = SaveFile.Load(path, SaveFile.DefaultPeriod);
+            Check("8 byte unsigned value is written", Bytes.ReadLEUnsigned(save.Plain, 0x100, 8) == ulong.MaxValue);
+
+            int decimalCode = Capture(delegate
+            {
+                return Commands.Patch(CommandLine.Parse(new string[]
+                { path, "0x108", "18446744073709551615", "--bytes", "8", "--force", "--no-backup" }));
+            }, out output);
+            Check("patch accepts the decimal form of 2^64-1", decimalCode == 0);
+        }
+
+        /// <summary>patch writes too, so the weak keystream gate must apply to it as well.</summary>
+        private static void TestPatchRefusesWeakKeystream(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "weakpatch");
+            Directory.CreateDirectory(directory);
+
+            byte[] cipher = SaveFile.Xor(BuildSyntheticPlaintext(), BuildSyntheticKey());
+            const int weakPosition = 265;
+            int blocks = cipher.Length / SaveFile.DefaultPeriod;
+            for (int block = 0; block < blocks; block++)
+                cipher[block * SaveFile.DefaultPeriod + weakPosition] = (byte)(block % 256);
+            string path = Path.Combine(directory, "_savedata1.dat");
+            File.WriteAllBytes(path, cipher);
+            byte[] before = File.ReadAllBytes(path);
+
+            string output;
+            int code;
+            try
+            {
+                code = Capture(delegate
+                {
+                    return Commands.Patch(CommandLine.Parse(new string[]
+                    { path, "0x5908", "100", "--bytes", "2", "--be", "--no-backup" }));
+                }, out output);
+            }
+            catch (InvalidOperationException ex)
+            {
+                Check("weak keystream patch check skipped (game running)", ex.Message.IndexOf("MBTL.exe", StringComparison.Ordinal) >= 0);
+                return;
+            }
+
+            Check("patch refuses a weak keystream", code == 1);
+            Check("refused patch writes nothing", SameBytes(before, File.ReadAllBytes(path)));
+
+            int forced = Capture(delegate
+            {
+                return Commands.Patch(CommandLine.Parse(new string[]
+                { path, "0x5908", "100", "--bytes", "2", "--be", "--no-backup", "--force" }));
+            }, out output);
+            Check("--force bypasses the weak keystream gate",
+                output.IndexOf("keystream position(s) are below", StringComparison.Ordinal) < 0);
+            // Offset 0x5908 is 0x108 into a page, so its high byte sits on the weak position:
+            // with a wrong key byte there the fresh read back detects it and refuses to claim success.
+            Check("forced patch on a bad key still fails its own verification",
+                forced == 1 && output.IndexOf("did not stick", StringComparison.Ordinal) >= 0);
+        }
+
+        /// <summary>restore must cope with a read-only save, like unlock does.</summary>
+        private static void TestRestoreHandlesReadOnlySave(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "readonly");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+            File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.ReadOnly);
+
+            string output;
+            try
+            {
+                int unlockCode = Capture(delegate
+                {
+                    return Commands.Unlock(CommandLine.Parse(new string[]
+                    { path, "--table", WriteSmallTable(directory), "--no-com", "--backup-dir", Path.Combine(directory, "backs") }));
+                }, out output);
+                Check("unlock works on a read-only save", unlockCode == 0);
+                Check("read-only attribute survives unlock",
+                    (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0);
+
+                int restoreCode = Capture(delegate
+                {
+                    return Commands.Restore(CommandLine.Parse(new string[]
+                    { path, "--dir", Path.Combine(directory, "backs") }));
+                }, out output);
+                Check("restore works on a read-only save", restoreCode == 0);
+
+                SaveFile restored = SaveFile.Load(path, SaveFile.DefaultPeriod);
+                Check("read-only restore returns the original value",
+                    Bytes.ReadU16BE(restored.Plain, AchievementTable.SlotOffset(0, 1)) == 38);
+            }
+            finally
+            {
+                try { File.SetAttributes(path, FileAttributes.Normal); } catch (IOException) { }
+            }
+        }
+
+        /// <summary>Two backups in the same second: the "_2" one is the newer one.</summary>
+        private static void TestBackupLatestPrefersSameSecondEdition(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "latest");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+            string backupDirectory = Path.Combine(directory, "backs");
+
+            string first = Backup.Create(path, backupDirectory, "bak");
+            string second = Backup.Create(path, backupDirectory, "bak");
+
+            Check("latest prefers the second same-second backup", Backup.Latest(path, backupDirectory, false) == second);
+            Check("latest is not the first one", Backup.Latest(path, backupDirectory, false) != first);
+            Check("edition numbers are ordered", Backup.EditionOf(second) > Backup.EditionOf(first));
+        }
+
+        /// <summary>A table mixing valid and out of range rows must not look like a corrupt save.</summary>
+        private static void TestMixedOutOfRangeTableIsNotAnError(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "mixed");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+            string table = Path.Combine(directory, "mixed-table.csv");
+            File.WriteAllText(table,
+                "character,slot,count\r\n" +
+                "0," + AchievementTable.MaxSlotInRecord.ToString(CultureInfo.InvariantCulture) + ",50\r\n" +
+                "0,900,77\r\n");
+
+            string output;
+            int first = Capture(delegate
+            {
+                return Commands.Unlock(CommandLine.Parse(new string[]
+                { path, "--table", table, "--no-com", "--backup-dir", Path.Combine(directory, "backs") }));
+            }, out output);
+            Check("mixed table first run succeeds", first == 0);
+
+            int second = Capture(delegate
+            {
+                return Commands.Unlock(CommandLine.Parse(new string[]
+                { path, "--table", table, "--no-com", "--backup-dir", Path.Combine(directory, "backs") }));
+            }, out output);
+            Check("mixed table second run is not an error", second == 0);
+            Check("mixed table second run says nothing to do",
+                output.IndexOf("nothing to do", StringComparison.Ordinal) >= 0);
+        }
+
+        /// <summary>diff must not read the other file from offset 0 when lengths differ.</summary>
+        private static void TestDiffDoesNotWrapAtDifferentLengths(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "wrap");
+            Directory.CreateDirectory(directory);
+
+            string longer = NewSyntheticSave(directory, "longer.dat");
+            byte[] extended = File.ReadAllBytes(longer);
+            byte[] shorterBytes = new byte[extended.Length - AchievementTable.PageSize];
+            Array.Copy(extended, shorterBytes, shorterBytes.Length);
+
+            byte[] plain = SaveFile.Xor(shorterBytes, BuildSyntheticKey());
+            Bytes.WriteU32LE(plain, SaveFile.HeaderLengthOffset, shorterBytes.Length);
+            string shorter = Path.Combine(directory, "shorter.dat");
+            File.WriteAllBytes(shorter, SaveFile.Xor(plain, BuildSyntheticKey()));
+
+            string output;
+            int code = Capture(delegate
+            {
+                return Commands.Diff(CommandLine.Parse(new string[] { longer, shorter }));
+            }, out output);
+
+            Check("diff succeeds across lengths", code == 0);
+            // "MB" is at offset 0 of both files; seeing it in a changed-chars column means the
+            // XOR wrapped around and read the other buffer from the start.
+            Check("diff does not wrap into offset 0", output.IndexOf("4D 42", StringComparison.Ordinal) < 0);
         }
 
         // ------------------------------------------------------------ helpers

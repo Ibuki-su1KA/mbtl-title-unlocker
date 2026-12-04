@@ -95,5 +95,42 @@ namespace MbtlTitleUnlocker
                 return long.Parse(s.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
             return long.Parse(s, NumberStyles.Integer, CultureInfo.InvariantCulture);
         }
+
+        /// <summary>
+        /// Parses an unsigned value: "0xFFFFFFFFFFFFFFFF" and "18446744073709551615" both work,
+        /// which the signed parser cannot represent. Throws FormatException on anything else.
+        /// </summary>
+        public static ulong ParseUnsigned(string text)
+        {
+            if (text == null) throw new FormatException("number expected, got nothing");
+            string s = text.Trim();
+            if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                ulong hex;
+                if (!ulong.TryParse(s.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out hex))
+                    throw new FormatException("not a valid 64 bit hexadecimal value: " + text);
+                return hex;
+            }
+            ulong value;
+            if (!ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                throw new FormatException("not a valid unsigned 64 bit integer: " + text);
+            return value;
+        }
+
+        public static ulong ReadLEUnsigned(byte[] buffer, long offset, int count)
+        {
+            CheckBounds(buffer, offset, count);
+            ulong value = 0;
+            for (int i = 0; i < count && i < 8; i++)
+                value |= (ulong)buffer[offset + i] << (8 * i);
+            return value;
+        }
+
+        public static void WriteLE(byte[] buffer, long offset, ulong value, int count)
+        {
+            CheckBounds(buffer, offset, count);
+            for (int i = 0; i < count; i++)
+                buffer[offset + i] = (byte)((value >> (8 * i)) & 0xFF);
+        }
     }
 }

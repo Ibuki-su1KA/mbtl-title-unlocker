@@ -205,7 +205,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Tests.ps1
 
 测试不需要游戏、不需要真存档：`MBTLSave selftest` 会现场造一份「已知密钥流的合成存档」，
 跑完整的解锁流程并逐项断言（密钥流还原、大小不变、只抬高不降低、幂等、备份与还原、大端字节序、
-COM 槽位、记录越界、同秒备份、写后校验严格性、畸形 CSV、弱密钥流拒写等，共 58 项）。CI 在 windows-latest 上跑同一套。
+COM 槽位、记录越界、同秒备份、写后校验严格性、畸形 CSV、弱密钥流拒写、只读存档还原、不等长 diff 等，共 77 项）。CI 在 windows-latest 上跑同一套。
 
 ## 目录结构
 

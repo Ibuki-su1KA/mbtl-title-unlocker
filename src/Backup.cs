@@ -96,18 +96,38 @@ namespace MbtlTitleUnlocker
             if (files.Count == 0) return null;
 
             string best = null;
-            DateTime bestTime = DateTime.MinValue;
             foreach (string file in files)
             {
                 if (!includeSafetyCopies && IsSafetyCopy(file)) continue;
-                DateTime time = TimestampOf(file);
-                if (best == null || time > bestTime)
-                {
-                    best = file;
-                    bestTime = time;
-                }
+                // Newest first by (second, edition): two backups can share a second, and the
+                // "_2" one is the later of the two.
+                if (best == null || CompareNewer(file, best)) best = file;
             }
             return best;
+        }
+
+        /// <summary>True when <paramref name="candidate"/> was taken after <paramref name="other"/>.</summary>
+        public static bool CompareNewer(string candidate, string other)
+        {
+            DateTime left = TimestampOf(candidate);
+            DateTime right = TimestampOf(other);
+            if (left != right) return left > right;
+            return EditionOf(candidate) > EditionOf(other);
+        }
+
+        /// <summary>The "1, 2, 3..." suffix used when several backups land in the same second.</summary>
+        public static int EditionOf(string backupPath)
+        {
+            string name = Path.GetFileName(backupPath);
+            System.Text.RegularExpressions.Match match =
+                System.Text.RegularExpressions.Regex.Match(name, @"_\d{8}_\d{6}_(\d+)$");
+            int edition;
+            if (match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out edition))
+            {
+                return edition;
+            }
+            return 1;
         }
 
         /// <summary>

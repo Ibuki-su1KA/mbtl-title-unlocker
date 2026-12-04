@@ -78,22 +78,14 @@ namespace MbtlTitleUnlocker
             // A keystream byte taken from the wrong byte value would write plausible looking
             // garbage, and the post write verification cannot notice (it uses the same key).
             // So a weak position stops the write unless the caller insists.
-            if (save.WeakPositions.Length > 0 && !cl.GetBool("force", false))
-            {
-                Console.Error.WriteLine();
-                Console.Error.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "error: {0} keystream position(s) are below {1:F2} confidence (weakest {2:F4}); " +
-                    "the derived key may be wrong there, which would corrupt counters instead of raising them.",
-                    save.WeakPositions.Length, SaveFile.WeakPositionThreshold, save.MinConfidence));
-                Console.Error.WriteLine("       positions (first 12): " + JoinPositions(save.WeakPositions));
-                Console.Error.WriteLine("       nothing was written. Use --force only if you know the keystream is fine.");
-                return 1;
-            }
+            if (RefuseWeakKeystream(save, cl.GetBool("force", false))) return 1;
 
             if (!plan.HasChanges)
             {
                 Console.WriteLine();
-                if (plan.OutOfRange > 0)
+                // Only complain when not a single table entry could be addressed - a table that
+                // mixes good and out of range rows is fine once the good ones are satisfied.
+                if (plan.Addressable == 0 && plan.OutOfRange > 0)
                 {
                     Console.Error.WriteLine("error: no counter could be addressed in this file - it looks too small or truncated.");
                     return 1;
@@ -153,6 +145,25 @@ namespace MbtlTitleUnlocker
                 if (!seen[entry.Character]) { seen[entry.Character] = true; count++; }
             }
             return count;
+        }
+
+        /// <summary>
+        /// Shared gate for every command that writes: a keystream byte derived from a weak
+        /// position may be wrong, and the post write check cannot tell (it uses the same key).
+        /// Returns true when the write was refused.
+        /// </summary>
+        private static bool RefuseWeakKeystream(SaveFile save, bool force)
+        {
+            if (save.WeakPositions.Length == 0 || force) return false;
+
+            Console.Error.WriteLine();
+            Console.Error.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "error: {0} keystream position(s) are below {1:F2} confidence (weakest {2:F4}); " +
+                "the derived key may be wrong there, which would write wrong values instead of the intended ones.",
+                save.WeakPositions.Length, SaveFile.WeakPositionThreshold, save.MinConfidence));
+            Console.Error.WriteLine("       positions (first 12): " + JoinPositions(save.WeakPositions));
+            Console.Error.WriteLine("       nothing was written. Use --force only if you know the keystream is fine.");
+            return true;
         }
 
         private static void WarnIfLowConfidence(SaveFile save)
@@ -242,11 +253,13 @@ namespace MbtlTitleUnlocker
             string valueText = cl.RequirePositional(2, "value (decimal or 0x hex)");
 
             long offset;
-            long value;
+            ulong value;
             try { offset = Bytes.ParseNumber(offsetText); }
             catch (FormatException) { throw new UsageException("offset must be a number, got \"" + offsetText + "\""); }
-            try { value = Bytes.ParseNumber(valueText); }
-            catch (FormatException) { throw new UsageException("value must be a number, got \"" + valueText + "\""); }
+            // Unsigned on purpose: 0xFFFFFFFFFFFFFFFF and 18446744073709551615 are legal 8 byte
+            // values, while the signed parser turns the first into -1 and overflows on the second.
+            try { value = Bytes.ParseUnsigned(valueText); }
+            catch (FormatException) { throw new UsageException("value must be an unsigned 64 bit integer, got \"" + valueText + "\""); }
 
             int width = cl.GetInt("bytes", 4);
             if (width < 1 || width > 8) throw new UsageException("--bytes must be 1..8");
@@ -257,13 +270,14 @@ namespace MbtlTitleUnlocker
 
             // Refuse a value that cannot fit before touching the file: writing the low byte of
             // 300 into a 1 byte field used to half-write and then report failure.
-            if (value < 0)
-                throw new UsageException("value must not be negative, got " + value.ToString(CultureInfo.InvariantCulture));
-            long limit = width >= 8 ? -1 : (1L << (8 * width)) - 1;
-            if (limit >= 0 && value > limit)
-                throw new UsageException(string.Format(CultureInfo.InvariantCulture,
-                    "value {0} does not fit in {1} byte(s) (max {2}); nothing was written. Use a wider --bytes.",
-                    value, width, limit));
+            if (width < 8)
+            {
+                ulong limit = (1UL << (8 * width)) - 1;
+                if (value > limit)
+                    throw new UsageException(string.Format(CultureInfo.InvariantCulture,
+                        "value {0} does not fit in {1} byte(s) (max {2}); nothing was written. Use a wider --bytes.",
+                        value, width, limit));
+            }
 
             AssertGameClosed(cl.GetBool("force", false));
             SaveFile save = SaveFile.Load(savePath, period);
@@ -271,7 +285,11 @@ namespace MbtlTitleUnlocker
                 throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture,
                     "offset 0x{0:X} + {1} bytes is outside the {2} byte save", offset, width, save.Plain.Length));
 
-            long before = bigEndian ? ReadBig(save.Plain, offset, width) : Bytes.ReadLE(save.Plain, offset, width);
+            // patch writes too, so it gets the same keystream gate as unlock: a wrong key byte
+            // here would write plausible garbage into an arbitrary field.
+            if (RefuseWeakKeystream(save, cl.GetBool("force", false))) return 1;
+
+            ulong before = bigEndian ? ReadBig(save.Plain, offset, width) : Bytes.ReadLEUnsigned(save.Plain, offset, width);
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "offset 0x{0:X}, width {1}, {2} endian", offset, width, bigEndian ? "big" : "little"));
             Console.WriteLine("before      : " + before.ToString(CultureInfo.InvariantCulture));
@@ -290,7 +308,7 @@ namespace MbtlTitleUnlocker
             save.WriteCipher(savePath);
 
             SaveFile verify = SaveFile.Load(savePath, period);
-            long readBack = bigEndian ? ReadBig(verify.Plain, offset, width) : Bytes.ReadLE(verify.Plain, offset, width);
+            ulong readBack = bigEndian ? ReadBig(verify.Plain, offset, width) : Bytes.ReadLEUnsigned(verify.Plain, offset, width);
             if (backupPath != null) Console.WriteLine("backup      : " + backupPath);
             Console.WriteLine("read back   : " + readBack.ToString(CultureInfo.InvariantCulture));
             if (readBack != value)
@@ -301,14 +319,31 @@ namespace MbtlTitleUnlocker
             return 0;
         }
 
-        private static long ReadBig(byte[] buffer, long offset, int width)
+        private static ulong ReadBig(byte[] buffer, long offset, int width)
         {
-            long value = 0;
+            ulong value = 0;
             for (int i = 0; i < width; i++) value = (value << 8) | buffer[offset + i];
             return value;
         }
 
-        private static void WriteBig(byte[] buffer, long offset, long value, int width)
+        /// <summary>
+        /// XOR of the two buffers limited to the bytes both of them actually have. Using a
+        /// helper that XORs the whole arrays wraps around (b[i % b.Length]) when the files
+        /// differ in length, which printed bytes from the start of the other file.
+        /// </summary>
+        private static string XorHexWithin(byte[] a, byte[] b, long offset, int count)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < count; i++)
+            {
+                long position = offset + i;
+                if (position >= a.Length || position >= b.Length) break;
+                sb.Append((a[position] ^ b[position]).ToString("X2", CultureInfo.InvariantCulture)).Append(' ');
+            }
+            return sb.ToString().TrimEnd();
+        }
+
+        private static void WriteBig(byte[] buffer, long offset, ulong value, int width)
         {
             for (int i = 0; i < width; i++)
                 buffer[offset + i] = (byte)((value >> (8 * (width - 1 - i))) & 0xFF);
@@ -373,7 +408,10 @@ namespace MbtlTitleUnlocker
                 string safety = Backup.Create(savePath, directory, "before_restore");
                 Console.WriteLine("current save kept as: " + safety);
             }
-            File.Copy(backupPath, savePath, true);
+            // Write through the same atomic path as unlock/patch: it clears the read-only flag
+            // for the swap, restores it afterwards and cleans up its temp file. A plain
+            // File.Copy onto a read-only save failed with access denied.
+            SaveFile.WriteAtomic(savePath, File.ReadAllBytes(backupPath));
             Console.WriteLine("restored    : " + backupPath);
             Console.WriteLine("           -> " + Path.GetFullPath(savePath));
 
@@ -509,7 +547,7 @@ namespace MbtlTitleUnlocker
                     shownStart, count,
                     Bytes.Hex(a.Plain, shownStart, count),
                     Bytes.Hex(b.Plain, shownStart, count),
-                    Bytes.Hex(SaveFile.Xor(a.Plain, b.Plain), start, count)));
+                    XorHexWithin(a.Plain, b.Plain, start, count)));
                 if (last + 2 - shownStart > 48)
                 {
                     Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
