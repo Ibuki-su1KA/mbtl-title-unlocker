@@ -130,6 +130,9 @@ foreach ($file in $psFiles) {
 Write-Host ''
 if ($failures -eq 0) {
     Write-Host ("=== {0} checks, 0 failed ===" -f $checks) -ForegroundColor Green
+    # Explicit: without this the process exit code is whatever the last native command left
+    # behind (several checks deliberately run the exe with a non-zero exit code).
+    exit 0
 }
 else {
     Write-Host ("=== {0} checks, {1} failed ===" -f $checks, $failures) -ForegroundColor Red

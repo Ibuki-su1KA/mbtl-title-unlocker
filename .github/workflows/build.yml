@@ -28,20 +28,10 @@ jobs:
       - name: Test
         shell: pwsh
         run: |
-          try {
-            .\tests\Run-Tests.ps1 -SkipBuild
-            if ($LASTEXITCODE -ne 0) { throw "Run-Tests.ps1 exited with $LASTEXITCODE" }
-          }
-          catch {
-            Write-Host "::error title=Test failed::$($_.Exception.Message)"
-            Write-Host "--- powershell ---"
-            Write-Host ($PSVersionTable.PSVersion.ToString())
-            Write-Host "--- stack ---"
-            Write-Host ($_.ScriptStackTrace)
-            Write-Host "--- inner ---"
-            Write-Host ($_.Exception.ToString())
-            Write-Host "--- files ---"
+          pwsh -NoProfile -File .\tests\Run-Tests.ps1 -SkipBuild
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            Write-Host "::error title=Tests failed::Run-Tests.ps1 exited with $code"
             Get-ChildItem . -Force | Select-Object -ExpandProperty Name
-            Get-ChildItem .\bin -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
             exit 1
           }

@@ -21,7 +21,12 @@ jobs:
 
       - name: Test
         shell: pwsh
-        run: .\tests\Run-Tests.ps1 -SkipBuild
+        run: |
+          pwsh -NoProfile -File .\tests\Run-Tests.ps1 -SkipBuild
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error title=Tests failed::Run-Tests.ps1 exited with $LASTEXITCODE"
+            exit 1
+          }
 
       - name: Stage release folder
         shell: pwsh
