@@ -606,12 +606,43 @@ namespace MbtlTitleUnlocker
         }
 
         // ------------------------------------------------------------------ helpers
+        /// <summary>
+        /// Test seam: replaced by the self test to exercise the "cannot read the process list"
+        /// branch, which is hard to trigger for real.
+        /// </summary>
+        internal static Func<string, Process[]> ProcessLookup;
+
+        private static Process[] LookupProcesses(string name)
+        {
+            Func<string, Process[]> custom = ProcessLookup;
+            return custom != null ? custom(name) : Process.GetProcessesByName(name);
+        }
+
+        /// <summary>
+        /// Refuses to write while the game is running - it rewrites the save on exit and would
+        /// throw these changes away.
+        ///
+        /// Fails closed: if the process list cannot be read at all (restricted environment,
+        /// blocked by a security tool), the write is refused instead of being allowed through.
+        /// The caller can still pass --force after checking by hand.
+        /// </summary>
         public static void AssertGameClosed(bool force)
         {
+            if (force) return;      // the caller explicitly accepted the risk
+
             Process[] running;
-            try { running = Process.GetProcessesByName("MBTL"); }
-            catch (Exception) { return; }
-            if (running.Length > 0 && !force)
+            try
+            {
+                running = LookupProcesses("MBTL");
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException(
+                    "could not check whether MBTL.exe is running (" + ex.GetType().Name + ": " + ex.Message + "). " +
+                    "Make sure the game is completely closed, then re-run with --force. Nothing was written.");
+            }
+
+            if (running.Length > 0)
                 throw new InvalidOperationException(
                     "MBTL.exe is running. Close the game completely first - it rewrites the save on exit " +
                     "and would overwrite these changes. (use --force to ignore)");

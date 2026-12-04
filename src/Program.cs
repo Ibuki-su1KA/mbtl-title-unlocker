@@ -6,7 +6,7 @@ namespace MbtlTitleUnlocker
     internal static class Program
     {
         internal const string ToolName = "MBTLSave";
-        internal const string ToolVersion = "1.0.3";
+        internal const string ToolVersion = "1.0.4";
 
         private static int Main(string[] args)
         {
@@ -83,7 +83,8 @@ namespace MbtlTitleUnlocker
             Console.WriteLine("      --no-backup            Skip the automatic backup (not recommended).");
             Console.WriteLine("      --backup-dir <dir>     Where backups go (default: %LOCALAPPDATA%\\MbtlTitleUnlocker\\backups).");
             Console.WriteLine("      --verbose              List every counter that gets raised.");
-            Console.WriteLine("      --force                Also write when MBTL.exe is running or when the keystream looks");
+            Console.WriteLine("      --force                Also write when MBTL.exe is running, when the process list cannot");
+Console.WriteLine("                             be read, or when the keystream looks");
 Console.WriteLine("                             unreliable (not recommended).");
             Console.WriteLine();
             Console.WriteLine("  info <save> [--table <csv>]      Show version, keystream confidence and per character progress.");

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 
@@ -48,6 +49,7 @@ namespace MbtlTitleUnlocker
                 TestThresholdToleratesRealSaveNoise(workDirectory);
                 TestRestoreSelfIsNoOp(workDirectory);
                 TestSaveLockIsExclusive(workDirectory);
+                TestGameCheckFailsClosed();
                 TestShippedTable();
             }
             catch (Exception ex)
@@ -611,6 +613,49 @@ namespace MbtlTitleUnlocker
                 code == 0 && output.IndexOf("are the same file", StringComparison.Ordinal) >= 0);
             Check("restoring onto itself changes nothing", SameBytes(before, File.ReadAllBytes(path)));
             Check("restoring onto itself creates no backup", !Directory.Exists(backupDirectory));
+        }
+
+        /// <summary>
+        /// The "is the game running" check must fail closed: unreadable process list refuses
+        /// the write instead of letting it through.
+        /// </summary>
+        private static void TestGameCheckFailsClosed()
+        {
+            Func<string, Process[]> original = Commands.ProcessLookup;
+            try
+            {
+                Commands.ProcessLookup = delegate(string name)
+                {
+                    throw new UnauthorizedAccessException("blocked by security software");
+                };
+
+                string refusedMessage = null;
+                try { Commands.AssertGameClosed(false); }
+                catch (InvalidOperationException ex) { refusedMessage = ex.Message; }
+                Check("an unreadable process list is refused", refusedMessage != null);
+                Check("the refusal mentions --force",
+                    refusedMessage != null && refusedMessage.IndexOf("--force", StringComparison.Ordinal) >= 0);
+
+                bool forcedAllowed = true;
+                try { Commands.AssertGameClosed(true); } catch (Exception) { forcedAllowed = false; }
+                Check("--force overrides an unreadable process list", forcedAllowed);
+
+                Commands.ProcessLookup = delegate(string name) { return new Process[] { Process.GetCurrentProcess() }; };
+                string runningMessage = null;
+                try { Commands.AssertGameClosed(false); }
+                catch (InvalidOperationException ex) { runningMessage = ex.Message; }
+                Check("a running game is refused",
+                    runningMessage != null && runningMessage.IndexOf("is running", StringComparison.Ordinal) >= 0);
+
+                Commands.ProcessLookup = delegate(string name) { return new Process[0]; };
+                bool allowedWhenClosed = true;
+                try { Commands.AssertGameClosed(false); } catch (Exception) { allowedWhenClosed = false; }
+                Check("no running game is allowed", allowedWhenClosed);
+            }
+            finally
+            {
+                Commands.ProcessLookup = original;
+            }
         }
 
         /// <summary>Two instances must not edit one save at the same time.</summary>
