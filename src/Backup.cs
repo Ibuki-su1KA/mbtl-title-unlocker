@@ -30,7 +30,28 @@ namespace MbtlTitleUnlocker
         public static string Create(string savePath, string directoryOverride, string tag)
         {
             string root = Root(directoryOverride);
-            Directory.CreateDirectory(root);
+
+            // A raw "access denied" from the OS leaves a user with no idea what to do, and this
+            // is the first thing the tool does when it touches the disk.
+            try
+            {
+                Directory.CreateDirectory(root);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new IOException(
+                    "cannot create the backup folder \"" + root + "\" (" + ex.Message + ").\n" +
+                    "Choose a folder you can write to with --backup-dir <dir>, or run the tool as the user that owns the save.\n" +
+                    "The save was not touched.", ex);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException(
+                    "cannot create the backup folder \"" + root + "\" (" + ex.Message + ").\n" +
+                    "Choose an existing, writable folder with --backup-dir <dir>.\n" +
+                    "The save was not touched.", ex);
+            }
+
             string suffix = string.IsNullOrEmpty(tag) ? "bak" : tag;
             string baseName = FileNamePrefix(savePath) + "." + suffix + "_" + Timestamp();
 
@@ -44,7 +65,22 @@ namespace MbtlTitleUnlocker
                 target = Path.Combine(root, baseName + "_" + edition.ToString(CultureInfo.InvariantCulture));
             }
 
-            File.Copy(savePath, target, false);
+            try
+            {
+                File.Copy(savePath, target, false);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new IOException(
+                    "cannot write the backup file \"" + target + "\" (" + ex.Message + ").\n" +
+                    "Choose a folder you can write to with --backup-dir <dir>. The save was not touched.", ex);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException(
+                    "cannot write the backup file \"" + target + "\" (" + ex.Message + ").\n" +
+                    "Free up space or choose another folder with --backup-dir <dir>. The save was not touched.", ex);
+            }
 
             // File.Copy keeps the source attributes; a read only save would leave an
             // unwritable backup behind.

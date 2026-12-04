@@ -1,7 +1,7 @@
 # MBTL 称号解锁器 · MELTY BLOOD: TYPE LUMINA Title Unlocker
 
-<!-- 发布前：把下面这一行的两处 USER 换成你的 GitHub 用户名（或组织名），badge 才会指向你的仓库 -->
-[![build](https://github.com/USER/mbtl-title-unlocker/actions/workflows/build.yml/badge.svg)](https://github.com/USER/mbtl-title-unlocker/actions/workflows/build.yml)
+<!-- badge 指向 github.com/Ibuki-su1KA/mbtl-title-unlocker -->
+[![build](https://github.com/Ibuki-su1KA/mbtl-title-unlocker/actions/workflows/build.yml/badge.svg)](https://github.com/Ibuki-su1KA/mbtl-title-unlocker/actions/workflows/build.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![platform: Windows](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-lightgrey)
 
@@ -125,6 +125,8 @@ verify      : 578 of 578 counters readable at target value
   文件名包含存档名、路径哈希和时间戳，多账号互不覆盖，**不会往游戏目录里丢文件**。
 * 还原时会把当前存档另存为 `.before_restore_<时间戳>`，再放回备份，同样带校验。
 * 想完全手工兜底：直接复制一份 `_savedata1.dat` 到别处即可，工具不改变文件大小和格式。
+* 如果备份目录建不出来（用户目录被重定向、杀软拦截、换了用户身份运行），工具会明确告诉你用 `--backup-dir <dir>` 换目录，
+  并说明存档没有被改动。
 
 ## 原理
 
@@ -211,7 +213,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-Tests.ps1
 
 测试不需要游戏、不需要真存档：`MBTLSave selftest` 会现场造一份「已知密钥流的合成存档」，
 跑完整的解锁流程并逐项断言（密钥流还原、大小不变、只抬高不降低、幂等、备份与还原、大端字节序、
-COM 槽位、记录越界、同秒备份、写后校验严格性、畸形 CSV、弱密钥流拒写、只读存档还原、不等长 diff、并发互斥、预览一致性、进程检查 fail-closed、全命令 dry-run、未知选项拒绝、UTF-16 表等，共 114 项）。CI 在 windows-latest 上跑同一套。
+COM 槽位、记录越界、同秒备份、写后校验严格性、畸形 CSV、弱密钥流拒写、只读存档还原、不等长 diff、并发互斥、预览一致性、进程检查 fail-closed、全命令 dry-run、未知选项拒绝、UTF-16 表、备份目录错误可读等，共 118 项）。CI 在 windows-latest 上跑同一套。
 
 ## 目录结构
 

@@ -6,7 +6,7 @@ namespace MbtlTitleUnlocker
     internal static class Program
     {
         internal const string ToolName = "MBTLSave";
-        internal const string ToolVersion = "1.0.5";
+        internal const string ToolVersion = "1.0.6";
 
         private static int Main(string[] args)
         {

@@ -53,6 +53,7 @@ namespace MbtlTitleUnlocker
                 TestGameCheckFailsClosed();
                 TestEveryCommandHonoursDryRun(workDirectory);
                 TestUnknownOptionsAreRejected(workDirectory);
+                TestBackupFolderErrorIsActionable(workDirectory);
                 TestDryRunPredictsTruncatedFile(workDirectory);
                 TestBackupListFindsAliasedPath(workDirectory);
                 TestCsvEncodings(workDirectory);
@@ -695,6 +696,36 @@ namespace MbtlTitleUnlocker
 
             Check("an unknown option is a usage error", rejected && code == 2);
             Check("an unknown option creates nothing", !Directory.Exists(Path.Combine(directory, "backs")));
+        }
+
+        /// <summary>
+        /// When the backup folder cannot be created the user must get an actionable message,
+        /// not a bare "access denied", and the save must stay untouched.
+        /// </summary>
+        private static void TestBackupFolderErrorIsActionable(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "backupfolder");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+            byte[] before = File.ReadAllBytes(path);
+
+            string impossible = Path.Combine("Z:", "no-such-drive", "mbtl-backups");
+            string message = null;
+            try
+            {
+                Backup.Create(path, impossible, "bak");
+            }
+            catch (IOException ex)
+            {
+                message = ex.Message;
+            }
+
+            Check("an unusable backup folder raises a clear error", message != null);
+            Check("the error mentions --backup-dir",
+                message != null && message.IndexOf("--backup-dir", StringComparison.Ordinal) >= 0);
+            Check("the error says the save was not touched",
+                message != null && message.IndexOf("not touched", StringComparison.Ordinal) >= 0);
+            Check("the save is unchanged after the failure", SameBytes(before, File.ReadAllBytes(path)));
         }
 
         /// <summary>A preview of a file with no addressable counter must warn, like the real run does.</summary>
