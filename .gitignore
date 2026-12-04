@@ -1,0 +1,29 @@
+# build output
+bin/
+obj/
+*.exe
+*.pdb
+
+# local test / research scratch
+tmp/
+temp/
+out/
+*.tmp
+
+# save data and backups must never be committed
+*.dat
+*.bak_*
+*.before_restore_*
+snapshots/
+backups/
+*.bin
+
+# editors and OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+desktop.ini
+.DS_Store

@@ -1,0 +1,487 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace MbtlTitleUnlocker
+{
+    /// <summary>All sub commands. Each returns a process exit code.</summary>
+    internal static class Commands
+    {
+        // ------------------------------------------------------------------ unlock
+        public static int Unlock(CommandLine cl)
+        {
+            string savePath = cl.RequirePositional(0, "save file path");
+            int period = cl.GetInt("period", SaveFile.DefaultPeriod);
+            int maxValue = cl.GetInt("max-value", 255);
+            int comValue = cl.GetBool("no-com", false)
+                ? 0
+                : cl.GetInt("com-value", AchievementTable.ComRatingDefaultValue);
+            bool dryRun = cl.GetBool("dry-run", false);
+            bool noBackup = cl.GetBool("no-backup", false);
+            bool verbose = cl.GetBool("verbose", false);
+            string backupDir = cl.GetString("backup-dir", null);
+
+            if (maxValue < 1 || maxValue > 65535) throw new UsageException("--max-value must be 1..65535");
+            if (comValue < 0 || comValue > 255) throw new UsageException("--com-value must be 0..255 (0 disables it)");
+
+            AssertGameClosed(cl.GetBool("force", false));
+
+            string tablePath = ResolveTablePath(cl.GetString("table", null));
+            List<SlotEntry> entries = AchievementTable.Load(tablePath);
+            SaveFile save = SaveFile.Load(savePath, period);
+            UnlockPlan plan = UnlockPlan.Build(save, entries, maxValue, comValue);
+
+            Console.WriteLine("save        : " + Path.GetFullPath(savePath));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "size        : {0:N0} bytes, {1} pages of 512 bytes (unchanged)", save.Plain.Length, save.Plain.Length / 512));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "format      : \"{0}\" version {1}, marker 0x{2:X4}, keystream confidence {3:F4}",
+                SaveFile.Magic, save.Version, save.Marker, save.Confidence));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "table       : {0} ({1} counters, {2} characters)",
+                tablePath, entries.Count, CharacterCount(entries)));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "counters    : {0} to raise, {1} already satisfied, {2} out of range",
+                plan.Changes.Count, plan.AlreadySatisfied, plan.OutOfRange));
+            if (comValue > 0)
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "com ratings : {0} of the 92 per difficulty slots (131-134) set to {1}", plan.ComChanges, comValue));
+            else
+                Console.WriteLine("com ratings : skipped (--no-com)");
+
+            if (verbose)
+            {
+                Console.WriteLine();
+                foreach (FieldPatch patch in plan.Changes) Console.WriteLine("  " + patch);
+            }
+
+            if (dryRun)
+            {
+                Console.WriteLine();
+                Console.WriteLine("dry run - nothing was written.");
+                WarnIfLowConfidence(save);
+                return 0;
+            }
+
+            if (!plan.HasChanges)
+            {
+                Console.WriteLine();
+                Console.WriteLine("nothing to do - every counter is already at or above its target.");
+                WarnIfLowConfidence(save);
+                return 0;
+            }
+
+            string backupPath = null;
+            if (noBackup)
+            {
+                Console.WriteLine();
+                Console.WriteLine("warning: --no-backup was given, the original state will not be kept");
+            }
+            else
+            {
+                backupPath = Backup.Create(savePath, backupDir, "bak");
+            }
+
+            plan.Apply(save);
+            save.WriteCipher(savePath);
+
+            // Read the file back from disk with a freshly derived keystream: this catches
+            // half written files and any keystream mismatch in one step.
+            SaveFile verify = SaveFile.Load(savePath, period);
+            List<FieldPatch> failed = plan.Verify(verify);
+
+            Console.WriteLine();
+            if (backupPath != null) Console.WriteLine("backup      : " + backupPath);
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "verify      : {0} of {1} counters readable at target value",
+                plan.Changes.Count - failed.Count, plan.Changes.Count));
+
+            if (failed.Count > 0)
+            {
+                Console.Error.WriteLine();
+                Console.Error.WriteLine("error: " + failed.Count + " counter(s) did not stick, the save may be corrupt.");
+                if (backupPath != null) Console.Error.WriteLine("restore with: MBTLSave restore \"" + savePath + "\" --file \"" + backupPath + "\"");
+                return 1;
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("done. Start the game and check the title / achievement lists.");
+            Console.WriteLine("note: titles are granted by the game at runtime, so a few conditions that are");
+            Console.WriteLine("      recomputed on load (achievement rate, COM rank 130) may still be short.");
+            WarnIfLowConfidence(save);
+            return 0;
+        }
+
+        private static int CharacterCount(IList<SlotEntry> entries)
+        {
+            bool[] seen = new bool[AchievementTable.MaxCharacter + 1];
+            int count = 0;
+            foreach (SlotEntry entry in entries)
+            {
+                if (!seen[entry.Character]) { seen[entry.Character] = true; count++; }
+            }
+            return count;
+        }
+
+        private static void WarnIfLowConfidence(SaveFile save)
+        {
+            if (save.Confidence < 0.9)
+            {
+                Console.WriteLine();
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "warning: keystream confidence is only {0:F3} - the header check passed, but if the game",
+                    save.Confidence));
+                Console.WriteLine("         reports a broken save, restore the backup and open an issue.");
+            }
+        }
+
+        // ------------------------------------------------------------------ info
+        public static int Info(CommandLine cl)
+        {
+            string savePath = cl.RequirePositional(0, "save file path");
+            int period = cl.GetInt("period", SaveFile.DefaultPeriod);
+            SaveFile save = SaveFile.Load(savePath, period);
+
+            Console.WriteLine("file       : " + Path.GetFullPath(savePath));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "size       : {0:N0} bytes (0x{1:X})", save.Plain.Length, save.Plain.Length));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "header     : \"{0}\" version {1}, marker 0x{2:X4}", SaveFile.Magic, save.Version, save.Marker));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "length fld : {0:N0} (file is {1:N0}) {2}", save.StoredLength, save.Plain.Length,
+                save.StoredLength == save.Plain.Length ? "- ok" : "- MISMATCH"));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "keystream  : period {0}, mean confidence {1:F4}", period, save.Confidence));
+
+            List<SlotEntry> entries = null;
+            string tablePath = cl.GetString("table", null);
+            if (tablePath != null)
+            {
+                tablePath = ResolveTablePath(tablePath);
+                entries = AchievementTable.Load(tablePath);
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("chara  achievement%  progress");
+            Console.WriteLine("-----  ------------  --------");
+            Dictionary<int, int> total = new Dictionary<int, int>();
+            Dictionary<int, int> done = new Dictionary<int, int>();
+            if (entries != null)
+            {
+                foreach (SlotEntry entry in entries)
+                {
+                    int key = entry.Character;
+                    if (!total.ContainsKey(key)) { total[key] = 0; done[key] = 0; }
+                    total[key] = total[key] + 1;
+                    long offset = AchievementTable.SlotOffset(entry.Character, entry.Slot);
+                    if (offset + 1 < save.Plain.Length && Bytes.ReadU16BE(save.Plain, offset) >= Math.Min(entry.Count, 255))
+                        done[key] = done[key] + 1;
+                }
+            }
+
+            for (int character = 0; character <= AchievementTable.MaxCharacter; character++)
+            {
+                long rateOffset = AchievementTable.SlotOffset(character, 1);
+                long recordStart = AchievementTable.RecordStart(character);
+                if (recordStart + AchievementTable.SlotBaseOffset >= save.Plain.Length) break;
+                int rate = Bytes.ReadU16BE(save.Plain, rateOffset);
+                string progress = "-";
+                if (entries != null && total.ContainsKey(character))
+                    progress = done[character].ToString(CultureInfo.InvariantCulture) + "/" + total[character].ToString(CultureInfo.InvariantCulture);
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0,5}  {1,12}  {2}", character, rate, progress));
+            }
+            return 0;
+        }
+
+        // ------------------------------------------------------------------ patch
+        public static int Patch(CommandLine cl)
+        {
+            string savePath = cl.RequirePositional(0, "save file path");
+            string offsetText = cl.RequirePositional(1, "offset (decimal or 0x hex)");
+            string valueText = cl.RequirePositional(2, "value (decimal or 0x hex)");
+
+            long offset;
+            long value;
+            try { offset = Bytes.ParseNumber(offsetText); }
+            catch (FormatException) { throw new UsageException("offset must be a number, got \"" + offsetText + "\""); }
+            try { value = Bytes.ParseNumber(valueText); }
+            catch (FormatException) { throw new UsageException("value must be a number, got \"" + valueText + "\""); }
+
+            int width = cl.GetInt("bytes", 4);
+            if (width < 1 || width > 8) throw new UsageException("--bytes must be 1..8");
+            bool bigEndian = cl.GetBool("be", false);
+            bool dryRun = cl.GetBool("dry-run", false);
+            bool noBackup = cl.GetBool("no-backup", false);
+            int period = cl.GetInt("period", SaveFile.DefaultPeriod);
+
+            AssertGameClosed(cl.GetBool("force", false));
+            SaveFile save = SaveFile.Load(savePath, period);
+            if (offset < 0 || offset + width > save.Plain.Length)
+                throw new InvalidOperationException(string.Format(CultureInfo.InvariantCulture,
+                    "offset 0x{0:X} + {1} bytes is outside the {2} byte save", offset, width, save.Plain.Length));
+
+            long before = bigEndian ? ReadBig(save.Plain, offset, width) : Bytes.ReadLE(save.Plain, offset, width);
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "offset 0x{0:X}, width {1}, {2} endian", offset, width, bigEndian ? "big" : "little"));
+            Console.WriteLine("before      : " + before.ToString(CultureInfo.InvariantCulture));
+            Console.WriteLine("after       : " + value.ToString(CultureInfo.InvariantCulture));
+
+            if (dryRun)
+            {
+                Console.WriteLine("dry run - nothing was written.");
+                return 0;
+            }
+
+            if (bigEndian) WriteBig(save.Plain, offset, value, width);
+            else Bytes.WriteLE(save.Plain, offset, value, width);
+
+            string backupPath = noBackup ? null : Backup.Create(savePath, cl.GetString("backup-dir", null), "bak");
+            save.WriteCipher(savePath);
+
+            SaveFile verify = SaveFile.Load(savePath, period);
+            long readBack = bigEndian ? ReadBig(verify.Plain, offset, width) : Bytes.ReadLE(verify.Plain, offset, width);
+            if (backupPath != null) Console.WriteLine("backup      : " + backupPath);
+            Console.WriteLine("read back   : " + readBack.ToString(CultureInfo.InvariantCulture));
+            if (readBack != value)
+            {
+                Console.Error.WriteLine("error: value did not stick");
+                return 1;
+            }
+            return 0;
+        }
+
+        private static long ReadBig(byte[] buffer, long offset, int width)
+        {
+            long value = 0;
+            for (int i = 0; i < width; i++) value = (value << 8) | buffer[offset + i];
+            return value;
+        }
+
+        private static void WriteBig(byte[] buffer, long offset, long value, int width)
+        {
+            for (int i = 0; i < width; i++)
+                buffer[offset + i] = (byte)((value >> (8 * (width - 1 - i))) & 0xFF);
+        }
+
+        // ------------------------------------------------------------------ backup / restore
+        public static int BackupNow(CommandLine cl)
+        {
+            string savePath = cl.RequirePositional(0, "save file path");
+            if (!File.Exists(savePath)) throw new FileNotFoundException("save file not found: " + savePath);
+            string path = Backup.Create(savePath, cl.GetString("dir", null), "bak");
+            Console.WriteLine("backup      : " + path);
+            return 0;
+        }
+
+        public static int BackupList(CommandLine cl)
+        {
+            string savePath = cl.RequirePositional(0, "save file path");
+            string directory = cl.GetString("dir", null);
+            List<string> files = Backup.List(savePath, directory);
+            Console.WriteLine("folder      : " + Backup.Root(directory));
+            if (files.Count == 0)
+            {
+                Console.WriteLine("no backups for " + Path.GetFileName(savePath) + " yet.");
+                return 0;
+            }
+            foreach (string file in files)
+            {
+                FileInfo info = new FileInfo(file);
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "{0:yyyy-MM-dd HH:mm:ss}  {1,10:N0}  {2,-13} {3}", Backup.TimestampOf(file), info.Length,
+                    Backup.IsSafetyCopy(file) ? "safety copy" : "backup", info.Name));
+            }
+            return 0;
+        }
+
+        public static int Restore(CommandLine cl)
+        {
+            string savePath = cl.RequirePositional(0, "save file path");
+            string directory = cl.GetString("dir", null);
+            string backupPath = cl.GetString("file", null);
+            if (backupPath == null)
+            {
+                backupPath = Backup.Latest(savePath, directory, cl.GetBool("include-safety", false));
+                if (backupPath == null)
+                    throw new InvalidOperationException("no backup found in " + Backup.Root(directory) + " for " + Path.GetFileName(savePath));
+            }
+            if (!File.Exists(backupPath)) throw new FileNotFoundException("backup not found: " + backupPath);
+
+            AssertGameClosed(cl.GetBool("force", false));
+            if (File.Exists(savePath))
+            {
+                string safety = Backup.Create(savePath, directory, "before_restore");
+                Console.WriteLine("current save kept as: " + safety);
+            }
+            File.Copy(backupPath, savePath, true);
+            Console.WriteLine("restored    : " + backupPath);
+            Console.WriteLine("           -> " + Path.GetFullPath(savePath));
+
+            SaveFile check = SaveFile.Load(savePath, cl.GetInt("period", SaveFile.DefaultPeriod));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "verify      : ok, version {0}, {1:N0} bytes", check.Version, check.Plain.Length));
+            return 0;
+        }
+
+        // ------------------------------------------------------------------ format research
+        public static int Derive(CommandLine cl)
+        {
+            string savePath = cl.RequirePositional(0, "save file path");
+            int period = cl.GetInt("period", SaveFile.DefaultPeriod);
+            string outPath = cl.GetString("out", null);
+
+            byte[] cipher = File.ReadAllBytes(savePath);
+            double confidence;
+            byte[] key = SaveFile.DeriveKey(cipher, period, out confidence);
+            byte[] head = SaveFile.Xor(cipher, key);
+            string magic = Encoding.ASCII.GetString(head, 0, Math.Min(16, head.Length));
+
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "file        : {0} ({1:N0} bytes)", Path.GetFullPath(savePath), cipher.Length));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "period      : {0} ({1} blocks)", period, cipher.Length / period));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "confidence  : {0:F4}", confidence));
+            Console.WriteLine("header      : \"" + magic.TrimEnd('\0') + "\"");
+            Console.WriteLine("key[0..32)  : " + Bytes.Hex(key, 0, Math.Min(32, key.Length)));
+            if (outPath != null)
+            {
+                File.WriteAllBytes(outPath, key);
+                Console.WriteLine("written     : " + outPath);
+            }
+            return magic.StartsWith(SaveFile.Magic, StringComparison.Ordinal) ? 0 : 1;
+        }
+
+        public static int Decrypt(CommandLine cl)
+        {
+            string savePath = cl.RequirePositional(0, "save file path");
+            string keyPath = cl.RequirePositional(1, "keystream file");
+            bool encrypt = cl.GetBool("encrypt", false);
+            string outPath = cl.RequirePositional(2, "output file");
+
+            byte[] data = File.ReadAllBytes(savePath);
+            byte[] key = File.ReadAllBytes(keyPath);
+            if (key.Length == 0) throw new InvalidDataException("keystream file is empty: " + keyPath);
+            File.WriteAllBytes(outPath, SaveFile.Xor(data, key));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "{0} {1:N0} bytes -> {2}", encrypt ? "encrypted" : "decrypted", data.Length, outPath));
+            return 0;
+        }
+
+        public static int Dump(CommandLine cl)
+        {
+            string savePath = cl.RequirePositional(0, "save file path");
+            string offsetText = cl.RequirePositional(1, "offset");
+            string lengthText = cl.RequirePositional(2, "length");
+            long offset, length;
+            try { offset = Bytes.ParseNumber(offsetText); length = Bytes.ParseNumber(lengthText); }
+            catch (FormatException) { throw new UsageException("offset and length must be numbers"); }
+
+            SaveFile save = SaveFile.Load(savePath, cl.GetInt("period", SaveFile.DefaultPeriod));
+            long end = Math.Min(save.Plain.Length, offset + length);
+            for (long row = offset; row < end; row += 16)
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.Append("0x").Append(row.ToString("X8", CultureInfo.InvariantCulture)).Append("  ");
+                for (int i = 0; i < 16; i++)
+                {
+                    if (row + i < end) sb.Append(save.Plain[row + i].ToString("X2", CultureInfo.InvariantCulture)).Append(' ');
+                    else sb.Append("   ");
+                    if (i == 7) sb.Append(' ');
+                }
+                sb.Append(" |").Append(Bytes.Printable(save.Plain, row, (int)Math.Min(16, end - row))).Append('|');
+                Console.WriteLine(sb.ToString());
+            }
+            return 0;
+        }
+
+        public static int Diff(CommandLine cl)
+        {
+            string pathA = cl.RequirePositional(0, "first save");
+            string pathB = cl.RequirePositional(1, "second save");
+            int period = cl.GetInt("period", SaveFile.DefaultPeriod);
+            int maxGap = cl.GetInt("max-gap", 3);
+
+            SaveFile a = SaveFile.Load(pathA, period);
+            SaveFile b = SaveFile.Load(pathB, period);
+            int length = Math.Min(a.Plain.Length, b.Plain.Length);
+
+            int different = 0;
+            for (int i = 0; i < length; i++) if (a.Plain[i] != b.Plain[i]) different++;
+
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "A           : {0} ({1:N0} bytes)", Path.GetFileName(pathA), a.Plain.Length));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "B           : {0} ({1:N0} bytes)", Path.GetFileName(pathB), b.Plain.Length));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "differences : {0:N0} bytes ({1:F3}%)", different, length == 0 ? 0 : 100.0 * different / length));
+            if (different == 0) return 0;
+
+            Console.WriteLine();
+            Console.WriteLine("offset      len  A                               B                               changed chars");
+            Console.WriteLine("-------------------------------------------------------------------------------------------");
+
+            int shown = 0;
+            int index = 0;
+            while (index < length && shown < 200)
+            {
+                if (a.Plain[index] == b.Plain[index]) { index++; continue; }
+                int start = index;
+                int last = index;
+                while (index < length)
+                {
+                    if (a.Plain[index] != b.Plain[index]) last = index;
+                    else if (index - last > maxGap) break;
+                    index++;
+                }
+                int shownStart = Math.Max(0, start - 1);
+                int count = Math.Min(16, last + 2 - shownStart);
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "0x{0:X8}  {1,3}  {2,-30}  {3,-30}  {4}",
+                    shownStart, count,
+                    Bytes.Hex(a.Plain, shownStart, count),
+                    Bytes.Hex(b.Plain, shownStart, count),
+                    Bytes.Hex(SaveFile.Xor(a.Plain, b.Plain), start, Math.Min(count, last - start + 1))));
+                shown++;
+            }
+            if (shown >= 200) Console.WriteLine("... output truncated at 200 blocks");
+            return 0;
+        }
+
+        // ------------------------------------------------------------------ helpers
+        public static void AssertGameClosed(bool force)
+        {
+            Process[] running;
+            try { running = Process.GetProcessesByName("MBTL"); }
+            catch (Exception) { return; }
+            if (running.Length > 0 && !force)
+                throw new InvalidOperationException(
+                    "MBTL.exe is running. Close the game completely first - it rewrites the save on exit " +
+                    "and would overwrite these changes. (use --force to ignore)");
+        }
+
+        public static string ResolveTablePath(string explicitPath)
+        {
+            if (!string.IsNullOrEmpty(explicitPath))
+            {
+                if (!File.Exists(explicitPath)) throw new FileNotFoundException("achievement table not found: " + explicitPath);
+                return Path.GetFullPath(explicitPath);
+            }
+
+            string appDirectory = AppDomain.CurrentDomain.BaseDirectory;
+            string current = Directory.GetCurrentDirectory();
+            string[] candidates = new string[]
+            {
+                Path.Combine(appDirectory, "data", "achievement-slots.csv"),
+                Path.Combine(appDirectory, "..", "data", "achievement-slots.csv"),
+                Path.Combine(current, "data", "achievement-slots.csv"),
+                Path.Combine(current, "..", "data", "achievement-slots.csv"),
+            };
+            foreach (string candidate in candidates)
+            {
+                if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+            }
+
+            StringBuilder message = new StringBuilder("could not find data\\achievement-slots.csv, looked in:");
+            foreach (string candidate in candidates) message.Append("\n  ").Append(Path.GetFullPath(candidate));
+            message.Append("\npass --table <path> to point at the table explicitly.");
+            throw new FileNotFoundException(message.ToString());
+        }
+    }
+}

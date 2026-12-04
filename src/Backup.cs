@@ -1,0 +1,126 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+
+namespace MbtlTitleUnlocker
+{
+    /// <summary>
+    /// Timestamped copies of the save, kept outside the game folder so nothing extra shows
+    /// up in the Steam library. Files are named
+    /// "&lt;save name&gt;.&lt;path hash&gt;.bak_&lt;yyyyMMdd_HHmmss&gt;" so several Steam
+    /// accounts can share one backup folder.
+    /// </summary>
+    internal static class Backup
+    {
+        public const string FolderName = "MbtlTitleUnlocker";
+
+        public static string DefaultRoot()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(local)) local = Path.GetTempPath();
+            return Path.Combine(Path.Combine(local, FolderName), "backups");
+        }
+
+        public static string Root(string directoryOverride)
+        {
+            return string.IsNullOrEmpty(directoryOverride) ? DefaultRoot() : Path.GetFullPath(directoryOverride);
+        }
+
+        public static string Create(string savePath, string directoryOverride, string tag)
+        {
+            string root = Root(directoryOverride);
+            Directory.CreateDirectory(root);
+            string suffix = string.IsNullOrEmpty(tag) ? "bak" : tag;
+            string target = Path.Combine(root, FileNamePrefix(savePath) + "." + suffix + "_" + Timestamp());
+            File.Copy(savePath, target, true);
+            return target;
+        }
+
+        public static List<string> List(string savePath, string directoryOverride)
+        {
+            List<string> found = new List<string>();
+            string root = Root(directoryOverride);
+            if (!Directory.Exists(root)) return found;
+
+            string prefix = FileNamePrefix(savePath) + ".";
+            foreach (string file in Directory.GetFiles(root, prefix + "*"))
+            {
+                string name = Path.GetFileName(file);
+                if (name.IndexOf(".bak_", StringComparison.Ordinal) >= 0 ||
+                    name.IndexOf(".before_restore_", StringComparison.Ordinal) >= 0)
+                {
+                    found.Add(file);
+                }
+            }
+            found.Sort(StringComparer.OrdinalIgnoreCase);
+            return found;
+        }
+
+        /// <summary>
+        /// True for the copies taken right before a restore ("before_restore"). They record
+        /// the state that was about to be thrown away, so they must never be picked as the
+        /// source of an automatic restore - doing that would undo an earlier restore.
+        /// </summary>
+        public static bool IsSafetyCopy(string backupPath)
+        {
+            return Path.GetFileName(backupPath).IndexOf(".before_restore_", StringComparison.Ordinal) >= 0;
+        }
+
+        public static string Latest(string savePath, string directoryOverride, bool includeSafetyCopies)
+        {
+            List<string> files = List(savePath, directoryOverride);
+            if (files.Count == 0) return null;
+
+            string best = null;
+            DateTime bestTime = DateTime.MinValue;
+            foreach (string file in files)
+            {
+                if (!includeSafetyCopies && IsSafetyCopy(file)) continue;
+                DateTime time = TimestampOf(file);
+                if (best == null || time > bestTime)
+                {
+                    best = file;
+                    bestTime = time;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>
+        /// Creation time taken from the file name. File.Copy keeps the original
+        /// LastWriteTime, so the timestamp in the name is the only reliable order.
+        /// </summary>
+        public static DateTime TimestampOf(string backupPath)
+        {
+            string name = Path.GetFileName(backupPath);   // keep ".bak_" style dots
+            System.Text.RegularExpressions.Match match =
+                System.Text.RegularExpressions.Regex.Match(name, @"_(\d{8}_\d{6})$");
+            DateTime parsed;
+            if (match.Success && DateTime.TryParseExact(match.Groups[1].Value, "yyyyMMdd_HHmmss",
+                    CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed))
+            {
+                return parsed;
+            }
+            try { return File.GetLastWriteTime(backupPath); }
+            catch (IOException) { return DateTime.MinValue; }
+        }
+
+        private static string FileNamePrefix(string savePath)
+        {
+            string full = Path.GetFullPath(savePath).ToLowerInvariant();
+            uint hash = 2166136261;                     // FNV-1a
+            foreach (char c in full)
+            {
+                hash ^= c;
+                hash *= 16777619;
+            }
+            return Path.GetFileName(savePath) + "." + hash.ToString("x8", CultureInfo.InvariantCulture);
+        }
+
+        private static string Timestamp()
+        {
+            return DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+        }
+    }
+}

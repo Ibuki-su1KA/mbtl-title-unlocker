@@ -1,0 +1,32 @@
+name: build
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: pwsh
+        run: .\build.ps1
+
+      - name: Test
+        shell: pwsh
+        run: .\tests\Run-Tests.ps1 -SkipBuild
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MBTLSave-${{ github.sha }}
+          path: |
+            bin/MBTLSave.exe
+            Unlock-Titles.cmd
+            scripts/*.ps1
+            data/achievement-slots.csv
+          if-no-files-found: error

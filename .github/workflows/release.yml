@@ -1,0 +1,43 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: pwsh
+        run: .\build.ps1
+
+      - name: Test
+        shell: pwsh
+        run: .\tests\Run-Tests.ps1 -SkipBuild
+
+      - name: Stage release folder
+        shell: pwsh
+        run: |
+          $stage = 'stage\mbtl-title-unlocker'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item bin\MBTLSave.exe $stage -Force
+          Copy-Item Unlock-Titles.cmd, README.md, LICENSE, CHANGELOG.md $stage -Force
+          Copy-Item scripts, data, docs -Destination $stage -Recurse -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "mbtl-title-unlocker-${{ github.ref_name }}.zip" -Force
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: mbtl-title-unlocker-${{ github.ref_name }}.zip
+          generate_release_notes: true
+          body: |
+            Windows 用户下载下方的 zip，解压后双击 `Unlock-Titles.cmd`。
+            使用前请完全退出游戏，并临时关闭该游戏的 Steam Cloud。
