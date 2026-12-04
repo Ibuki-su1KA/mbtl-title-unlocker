@@ -38,8 +38,8 @@ namespace MbtlTitleUnlocker
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "size        : {0:N0} bytes, {1} pages of 512 bytes (unchanged)", save.Plain.Length, save.Plain.Length / 512));
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "format      : \"{0}\" version {1}, marker 0x{2:X4}, keystream confidence {3:F4}",
-                SaveFile.Magic, save.Version, save.Marker, save.Confidence));
+                "format      : \"{0}\" version {1}, marker 0x{2:X4}, keystream confidence {3:F4} (weakest position {4:F4})",
+                SaveFile.Magic, save.Version, save.Marker, save.Confidence, save.MinConfidence));
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "table       : {0} ({1} counters, {2} characters)",
                 tablePath, entries.Count, CharacterCount(entries)));
@@ -51,6 +51,15 @@ namespace MbtlTitleUnlocker
                     "com ratings : {0} of the 92 per difficulty slots (131-134) set to {1}", plan.ComChanges, comValue));
             else
                 Console.WriteLine("com ratings : skipped (--no-com)");
+
+            if (plan.OutOfRange > 0)
+            {
+                Console.Error.WriteLine();
+                Console.Error.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "warning: {0} table entries point outside a character record and were skipped. " +
+                    "A slot must be 1..{1} to stay inside the 2048 byte record of its own character.",
+                    plan.OutOfRange, AchievementTable.MaxSlotInRecord));
+            }
 
             if (verbose)
             {
@@ -66,9 +75,29 @@ namespace MbtlTitleUnlocker
                 return 0;
             }
 
+            // A keystream byte taken from the wrong byte value would write plausible looking
+            // garbage, and the post write verification cannot notice (it uses the same key).
+            // So a weak position stops the write unless the caller insists.
+            if (save.WeakPositions.Length > 0 && !cl.GetBool("force", false))
+            {
+                Console.Error.WriteLine();
+                Console.Error.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "error: {0} keystream position(s) are below {1:F2} confidence (weakest {2:F4}); " +
+                    "the derived key may be wrong there, which would corrupt counters instead of raising them.",
+                    save.WeakPositions.Length, SaveFile.WeakPositionThreshold, save.MinConfidence));
+                Console.Error.WriteLine("       positions (first 12): " + JoinPositions(save.WeakPositions));
+                Console.Error.WriteLine("       nothing was written. Use --force only if you know the keystream is fine.");
+                return 1;
+            }
+
             if (!plan.HasChanges)
             {
                 Console.WriteLine();
+                if (plan.OutOfRange > 0)
+                {
+                    Console.Error.WriteLine("error: no counter could be addressed in this file - it looks too small or truncated.");
+                    return 1;
+                }
                 Console.WriteLine("nothing to do - every counter is already at or above its target.");
                 WarnIfLowConfidence(save);
                 return 0;
@@ -128,14 +157,26 @@ namespace MbtlTitleUnlocker
 
         private static void WarnIfLowConfidence(SaveFile save)
         {
-            if (save.Confidence < 0.9)
+            if (save.Confidence < 0.9 || save.MinConfidence < SaveFile.WeakPositionThreshold)
             {
                 Console.WriteLine();
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                    "warning: keystream confidence is only {0:F3} - the header check passed, but if the game",
-                    save.Confidence));
-                Console.WriteLine("         reports a broken save, restore the backup and open an issue.");
+                    "warning: keystream confidence mean {0:F3} / weakest position {1:F4} - the header check passed,",
+                    save.Confidence, save.MinConfidence));
+                Console.WriteLine("         but if the game reports a broken save, restore the backup and open an issue.");
             }
+        }
+
+        private static string JoinPositions(int[] positions)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < positions.Length && i < 12; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append(positions[i].ToString(CultureInfo.InvariantCulture));
+            }
+            if (positions.Length > 12) sb.Append(", ...");
+            return sb.ToString();
         }
 
         // ------------------------------------------------------------------ info
@@ -151,7 +192,7 @@ namespace MbtlTitleUnlocker
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "length fld : {0:N0} (file is {1:N0}) {2}", save.StoredLength, save.Plain.Length,
                 save.StoredLength == save.Plain.Length ? "- ok" : "- MISMATCH"));
-            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "keystream  : period {0}, mean confidence {1:F4}", period, save.Confidence));
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "keystream  : period {0}, mean confidence {1:F4}, weakest position {2:F4}", period, save.Confidence, save.MinConfidence));
 
             List<SlotEntry> entries = null;
             string tablePath = cl.GetString("table", null);
@@ -213,6 +254,16 @@ namespace MbtlTitleUnlocker
             bool dryRun = cl.GetBool("dry-run", false);
             bool noBackup = cl.GetBool("no-backup", false);
             int period = cl.GetInt("period", SaveFile.DefaultPeriod);
+
+            // Refuse a value that cannot fit before touching the file: writing the low byte of
+            // 300 into a 1 byte field used to half-write and then report failure.
+            if (value < 0)
+                throw new UsageException("value must not be negative, got " + value.ToString(CultureInfo.InvariantCulture));
+            long limit = width >= 8 ? -1 : (1L << (8 * width)) - 1;
+            if (limit >= 0 && value > limit)
+                throw new UsageException(string.Format(CultureInfo.InvariantCulture,
+                    "value {0} does not fit in {1} byte(s) (max {2}); nothing was written. Use a wider --bytes.",
+                    value, width, limit));
 
             AssertGameClosed(cl.GetBool("force", false));
             SaveFile save = SaveFile.Load(savePath, period);
@@ -308,6 +359,15 @@ namespace MbtlTitleUnlocker
             if (!File.Exists(backupPath)) throw new FileNotFoundException("backup not found: " + backupPath);
 
             AssertGameClosed(cl.GetBool("force", false));
+            int period = cl.GetInt("period", SaveFile.DefaultPeriod);
+
+            // Validate the backup *before* it replaces anything: copying first and checking
+            // afterwards would destroy a good save when the backup is truncated or foreign.
+            SaveFile candidate = SaveFile.Load(backupPath, period);
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                "backup ok  : version {0}, {1:N0} bytes, keystream confidence {2:F4}",
+                candidate.Version, candidate.Plain.Length, candidate.Confidence));
+
             if (File.Exists(savePath))
             {
                 string safety = Backup.Create(savePath, directory, "before_restore");
@@ -317,7 +377,12 @@ namespace MbtlTitleUnlocker
             Console.WriteLine("restored    : " + backupPath);
             Console.WriteLine("           -> " + Path.GetFullPath(savePath));
 
-            SaveFile check = SaveFile.Load(savePath, cl.GetInt("period", SaveFile.DefaultPeriod));
+            SaveFile check = SaveFile.Load(savePath, period);
+            if (check.Plain.Length != candidate.Plain.Length)
+            {
+                Console.Error.WriteLine("error: the restored file is not the size of the backup");
+                return 1;
+            }
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "verify      : ok, version {0}, {1:N0} bytes", check.Version, check.Plain.Length));
             return 0;
         }
@@ -400,18 +465,25 @@ namespace MbtlTitleUnlocker
 
             SaveFile a = SaveFile.Load(pathA, period);
             SaveFile b = SaveFile.Load(pathB, period);
-            int length = Math.Min(a.Plain.Length, b.Plain.Length);
+            int common = Math.Min(a.Plain.Length, b.Plain.Length);
+            int total = Math.Max(a.Plain.Length, b.Plain.Length);
 
             int different = 0;
-            for (int i = 0; i < length; i++) if (a.Plain[i] != b.Plain[i]) different++;
+            for (int i = 0; i < common; i++) if (a.Plain[i] != b.Plain[i]) different++;
+            int tail = total - common;      // bytes only one of the two files has
 
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "A           : {0} ({1:N0} bytes)", Path.GetFileName(pathA), a.Plain.Length));
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                 "B           : {0} ({1:N0} bytes)", Path.GetFileName(pathB), b.Plain.Length));
             Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                "differences : {0:N0} bytes ({1:F3}%)", different, length == 0 ? 0 : 100.0 * different / length));
-            if (different == 0) return 0;
+                "differences : {0:N0} bytes ({1:F3}%)", different + tail, total == 0 ? 0 : 100.0 * (different + tail) / total));
+            if (tail > 0)
+            {
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "length      : files differ in size by {0:N0} bytes - those bytes count as different and are not compared", tail));
+            }
+            if (different + tail == 0) return 0;
 
             Console.WriteLine();
             Console.WriteLine("offset      len  A                               B                               changed chars");
@@ -419,26 +491,37 @@ namespace MbtlTitleUnlocker
 
             int shown = 0;
             int index = 0;
-            while (index < length && shown < 200)
+            while (index < common && shown < 200)
             {
                 if (a.Plain[index] == b.Plain[index]) { index++; continue; }
                 int start = index;
                 int last = index;
-                while (index < length)
+                while (index < common)
                 {
                     if (a.Plain[index] != b.Plain[index]) last = index;
                     else if (index - last > maxGap) break;
                     index++;
                 }
                 int shownStart = Math.Max(0, start - 1);
-                int count = Math.Min(16, last + 2 - shownStart);
+                int count = Math.Min(48, last + 2 - shownStart);
                 Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
                     "0x{0:X8}  {1,3}  {2,-30}  {3,-30}  {4}",
                     shownStart, count,
                     Bytes.Hex(a.Plain, shownStart, count),
                     Bytes.Hex(b.Plain, shownStart, count),
-                    Bytes.Hex(SaveFile.Xor(a.Plain, b.Plain), start, Math.Min(count, last - start + 1))));
+                    Bytes.Hex(SaveFile.Xor(a.Plain, b.Plain), start, count)));
+                if (last + 2 - shownStart > 48)
+                {
+                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                        "            ... block 0x{0:X8}..0x{1:X8} continues, {2} more bytes",
+                        shownStart + 48, last, last + 2 - shownStart - 48));
+                }
                 shown++;
+            }
+            if (tail > 0)
+            {
+                Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                    "0x{0:X8}  {1,3}  (only one file has bytes here)", common, Math.Min(48, tail)));
             }
             if (shown >= 200) Console.WriteLine("... output truncated at 200 blocks");
             return 0;

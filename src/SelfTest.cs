@@ -29,6 +29,14 @@ namespace MbtlTitleUnlocker
                 TestByteOrder();
                 TestKeystreamRecovery(workDirectory);
                 TestUnlockPipeline(workDirectory);
+                TestRecordBounds(workDirectory);
+                TestBackupCollision(workDirectory);
+                TestVerifyIsStrict(workDirectory);
+                TestCsvQuoting(workDirectory);
+                TestPatchRejectsTooWideValue(workDirectory);
+                TestRestoreValidatesBackupFirst(workDirectory);
+                TestDiffNoticesLengthDifference(workDirectory);
+                TestWeakKeystreamIsDetected(workDirectory);
                 TestShippedTable();
             }
             catch (Exception ex)
@@ -140,7 +148,7 @@ namespace MbtlTitleUnlocker
             table.Add(new SlotEntry(0, 2, 75));
             table.Add(new SlotEntry(3, 40, 7));     // current 200 -> must stay 200
             table.Add(new SlotEntry(5, 40, 7));
-            table.Add(new SlotEntry(22, 1023, 12)); // last slot of the last character record
+            table.Add(new SlotEntry(22, AchievementTable.MaxSlotInRecord, 12)); // last addressable slot of the last record
 
             SaveFile save = SaveFile.Load(path, SaveFile.DefaultPeriod);
             UnlockPlan plan = UnlockPlan.Build(save, table, 255, AchievementTable.ComRatingDefaultValue);
@@ -160,8 +168,8 @@ namespace MbtlTitleUnlocker
             Check("slot 2 raised to 75", Bytes.ReadU16BE(verify.Plain, AchievementTable.SlotOffset(0, 2)) == 75);
             Check("existing high value kept", Bytes.ReadU16BE(verify.Plain, AchievementTable.SlotOffset(3, 40)) == 200);
             Check("untouched counter intact", Bytes.ReadU16BE(verify.Plain, AchievementTable.SlotOffset(7, 41)) == 5);
-            Check("last slot of last character written",
-                Bytes.ReadU16BE(verify.Plain, AchievementTable.SlotOffset(22, 1023)) == 12);
+            Check("last addressable slot of the last character written",
+                Bytes.ReadU16BE(verify.Plain, AchievementTable.SlotOffset(22, AchievementTable.MaxSlotInRecord)) == 12);
             Check("com rating slot written",
                 Bytes.ReadU16BE(verify.Plain, AchievementTable.SlotOffset(0, AchievementTable.ComRatingFirstSlot)) == AchievementTable.ComRatingDefaultValue);
             Check("raw bytes are big endian",
@@ -206,6 +214,259 @@ namespace MbtlTitleUnlocker
             Check("shipped table loaded (" + entries.Count + " counters)", entries.Count > 500);
             Check("shipped table addresses stay inside a real save",
                 AchievementTable.SlotOffset(AchievementTable.MaxCharacter, AchievementTable.MaxSlot) < 595543);
+
+            int highest = 0;
+            foreach (SlotEntry entry in entries) if (entry.Slot > highest) highest = entry.Slot;
+            Check("shipped table slots fit inside one character record (" + highest + " <= " + AchievementTable.MaxSlotInRecord + ")",
+                highest <= AchievementTable.MaxSlotInRecord);
+        }
+
+        // ------------------------------------------------------------ regression tests
+
+        /// <summary>A fresh synthetic save file on disk; returns its path.</summary>
+        private static string NewSyntheticSave(string directory, string name)
+        {
+            string path = Path.Combine(directory, name);
+            File.WriteAllBytes(path, SaveFile.Xor(BuildSyntheticPlaintext(), BuildSyntheticKey()));
+            return path;
+        }
+
+        /// <summary>Runs a command while capturing its console output.</summary>
+        private static int Capture(Func<int> command, out string output)
+        {
+            TextWriter previousOut = Console.Out;
+            TextWriter previousError = Console.Error;
+            StringWriter writer = new StringWriter();
+            try
+            {
+                Console.SetOut(writer);
+                Console.SetError(writer);
+                return command();
+            }
+            finally
+            {
+                Console.SetOut(previousOut);
+                Console.SetError(previousError);
+                output = writer.ToString();
+            }
+        }
+
+        /// <summary>Slots past the end of a 2048 byte record must be refused, not written into the next character.</summary>
+        private static void TestRecordBounds(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "bounds");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+
+            Check("slot 900 lies outside the record of character 0",
+                AchievementTable.SlotOffset(0, 900) + 2 > AchievementTable.RecordEnd(0));
+
+            List<SlotEntry> table = new List<SlotEntry>();
+            table.Add(new SlotEntry(0, 900, 77));
+            table.Add(new SlotEntry(0, AchievementTable.MaxSlotInRecord, 5));
+
+            SaveFile save = SaveFile.Load(path, SaveFile.DefaultPeriod);
+            UnlockPlan plan = UnlockPlan.Build(save, table, 255, 0);
+
+            Check("over-long slot is reported out of range", plan.OutOfRange == 1);
+            Check("last addressable slot is written", plan.Changes.Count == 1);
+            Check("no change lands in character 1's record",
+                plan.Changes[0].Offset < AchievementTable.RecordStart(1));
+        }
+
+        /// <summary>Two backups inside the same second must both survive.</summary>
+        private static void TestBackupCollision(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "collision");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+            string backupDirectory = Path.Combine(directory, "backs");
+
+            string first = Backup.Create(path, backupDirectory, "bak");
+            string second = Backup.Create(path, backupDirectory, "bak");
+
+            Check("same-second backups get distinct names", first != second);
+            Check("both same-second backups exist", File.Exists(first) && File.Exists(second));
+            Check("same-second backups are both listed", Backup.List(path, backupDirectory).Count == 2);
+            Check("backup timestamp still parses",
+                Backup.TimestampOf(second) > new DateTime(2020, 1, 1));
+        }
+
+        /// <summary>Verification must notice a counter that ended up too high, not just too low.</summary>
+        private static void TestVerifyIsStrict(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "strict");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+
+            List<SlotEntry> table = new List<SlotEntry>();
+            table.Add(new SlotEntry(0, 1, 50));
+
+            SaveFile save = SaveFile.Load(path, SaveFile.DefaultPeriod);
+            UnlockPlan plan = UnlockPlan.Build(save, table, 255, 0);
+            plan.Apply(save);
+            save.WriteCipher(path);
+
+            SaveFile good = SaveFile.Load(path, SaveFile.DefaultPeriod);
+            Check("exact target verifies", plan.Verify(good).Count == 0);
+
+            Bytes.WriteU16BE(good.Plain, AchievementTable.SlotOffset(0, 1), 51);
+            Check("value one above target fails verification", plan.Verify(good).Count == 1);
+        }
+
+        /// <summary>A quoted field that contains a comma must not be split into numbers.</summary>
+        private static void TestCsvQuoting(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "csv");
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "table.csv");
+            File.WriteAllText(path,
+                "# comment\r\ncharacter,slot,count\r\n\"0,1\",2,55\r\n4,5,6\r\n\"7\",\"8\",\"9\"\r\n");
+
+            List<SlotEntry> entries = AchievementTable.Load(path);
+            Check("quoted comma field is skipped, not split", entries.Count == 2);
+            Check("plain row after the quoted one still loads",
+                entries[0].Character == 4 && entries[0].Slot == 5 && entries[0].Count == 6);
+            Check("quoted numbers are accepted", entries[1].Character == 7 && entries[1].Count == 9);
+        }
+
+        /// <summary>A value that does not fit the chosen width must be refused before any write.</summary>
+        private static void TestPatchRejectsTooWideValue(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "patch");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+            byte[] before = File.ReadAllBytes(path);
+
+            bool rejected = false;
+            string output;
+            int code = Capture(delegate
+            {
+                try
+                {
+                    return Commands.Patch(CommandLine.Parse(new string[]
+                    { path, "0x100", "300", "--bytes", "1", "--force" }));
+                }
+                catch (UsageException)
+                {
+                    rejected = true;
+                    return 2;
+                }
+            }, out output);
+
+            Check("too wide value is rejected as a usage error", rejected && code == 2);
+            Check("rejected patch does not touch the file", SameBytes(before, File.ReadAllBytes(path)));
+        }
+
+        /// <summary>A truncated backup must be rejected before it overwrites a good save.</summary>
+        private static void TestRestoreValidatesBackupFirst(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "restore");
+            Directory.CreateDirectory(directory);
+            string path = NewSyntheticSave(directory, "_savedata1.dat");
+
+            byte[] good = File.ReadAllBytes(path);
+            string truncated = Path.Combine(directory, "truncated.bak");
+            byte[] half = new byte[good.Length / 3];
+            Array.Copy(good, half, half.Length);
+            File.WriteAllBytes(truncated, half);
+
+            bool refused = false;
+            string output;
+            Capture(delegate
+            {
+                try
+                {
+                    return Commands.Restore(CommandLine.Parse(new string[]
+                    { path, "--file", truncated, "--dir", Path.Combine(directory, "backs"), "--force" }));
+                }
+                catch (InvalidDataException)
+                {
+                    refused = true;
+                    return 1;
+                }
+            }, out output);
+
+            Check("truncated backup is refused", refused);
+            Check("refused restore leaves the save untouched", SameBytes(good, File.ReadAllBytes(path)));
+        }
+
+        /// <summary>diff must not report "0 differences" when the files differ in length.</summary>
+        private static void TestDiffNoticesLengthDifference(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "diff");
+            Directory.CreateDirectory(directory);
+
+            string shorter = NewSyntheticSave(directory, "a.dat");
+            byte[] longer = File.ReadAllBytes(shorter);
+            byte[] extended = new byte[longer.Length + AchievementTable.PageSize];
+            Array.Copy(longer, extended, longer.Length);
+
+            // keep the header consistent so the longer file still loads
+            byte[] plain = SaveFile.Xor(extended, BuildSyntheticKey());
+            Bytes.WriteU32LE(plain, SaveFile.HeaderLengthOffset, extended.Length);
+            File.WriteAllBytes(Path.Combine(directory, "b.dat"), SaveFile.Xor(plain, BuildSyntheticKey()));
+
+            string output;
+            int code = Capture(delegate
+            {
+                return Commands.Diff(CommandLine.Parse(new string[]
+                { shorter, Path.Combine(directory, "b.dat") }));
+            }, out output);
+
+            Check("diff succeeds on different lengths", code == 0);
+            Check("diff reports the length difference", output.IndexOf("differ in size", StringComparison.Ordinal) >= 0);
+            Check("diff does not claim zero differences", output.IndexOf("differences : 0 bytes", StringComparison.Ordinal) < 0);
+        }
+
+        /// <summary>A keystream position that is not clearly dominant must be reported, and unlock must refuse it.</summary>
+        private static void TestWeakKeystreamIsDetected(string workDirectory)
+        {
+            string directory = Path.Combine(workDirectory, "weak");
+            Directory.CreateDirectory(directory);
+
+            byte[] cipher = SaveFile.Xor(BuildSyntheticPlaintext(), BuildSyntheticKey());
+            const int weakPosition = 265;
+            int blocks = cipher.Length / SaveFile.DefaultPeriod;
+            for (int block = 0; block < blocks; block++)
+                cipher[block * SaveFile.DefaultPeriod + weakPosition] = (byte)(block % 256);
+            string path = Path.Combine(directory, "_savedata1.dat");
+            File.WriteAllBytes(path, cipher);
+
+            SaveFile save = SaveFile.Load(path, SaveFile.DefaultPeriod);
+            bool reported = false;
+            foreach (int position in save.WeakPositions) if (position == weakPosition) reported = true;
+
+            Check("weak keystream position is reported", reported);
+            Check("minimum confidence drops below the threshold", save.MinConfidence < SaveFile.WeakPositionThreshold);
+
+            string output;
+            int code = 0;
+            try
+            {
+                code = Capture(delegate
+                {
+                    return Commands.Unlock(CommandLine.Parse(new string[]
+                    { path, "--table", WriteSmallTable(directory), "--backup-dir", Path.Combine(directory, "backs") }));
+                }, out output);
+            }
+            catch (InvalidOperationException ex)
+            {
+                // thrown when MBTL.exe happens to be running on the developer machine
+                Check("weak keystream check skipped (game running)", ex.Message.IndexOf("MBTL.exe", StringComparison.Ordinal) >= 0);
+                return;
+            }
+
+            Check("unlock refuses a weak keystream", code == 1);
+            Check("refusal mentions the confidence", output.IndexOf("confidence", StringComparison.OrdinalIgnoreCase) >= 0);
+            Check("refusal writes nothing", !Directory.Exists(Path.Combine(directory, "backs")));
+        }
+
+        private static string WriteSmallTable(string directory)
+        {
+            string path = Path.Combine(directory, "small-table.csv");
+            File.WriteAllText(path, "character,slot,count\r\n0,1,50\r\n");
+            return path;
         }
 
         // ------------------------------------------------------------ helpers

@@ -41,4 +41,7 @@ For a counter row `(character, slot, count)` the plaintext offset is
 offset = (44 + 4 * character) * 512 + 0x108 + 2 * (slot - 1)      // big endian u16
 ```
 
+A character record is 2048 bytes, so only slots `1..892` physically fit; larger slots would land in
+the next character's record and are refused by the tool. Every row in the shipped table is `<= 804`.
+
 See [../docs/SAVEFORMAT.md](../docs/SAVEFORMAT.md) for how that was established.

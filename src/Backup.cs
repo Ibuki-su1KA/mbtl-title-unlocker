@@ -32,8 +32,31 @@ namespace MbtlTitleUnlocker
             string root = Root(directoryOverride);
             Directory.CreateDirectory(root);
             string suffix = string.IsNullOrEmpty(tag) ? "bak" : tag;
-            string target = Path.Combine(root, FileNamePrefix(savePath) + "." + suffix + "_" + Timestamp());
-            File.Copy(savePath, target, true);
+            string baseName = FileNamePrefix(savePath) + "." + suffix + "_" + Timestamp();
+
+            // The name has one second resolution, so two writes inside the same second would
+            // otherwise overwrite the earlier backup and lose the only copy of that state.
+            string target = Path.Combine(root, baseName);
+            for (int edition = 2; File.Exists(target); edition++)
+            {
+                if (edition > 99)
+                    throw new IOException("refusing to write more than 99 backups in one second into " + root);
+                target = Path.Combine(root, baseName + "_" + edition.ToString(CultureInfo.InvariantCulture));
+            }
+
+            File.Copy(savePath, target, false);
+
+            // File.Copy keeps the source attributes; a read only save would leave an
+            // unwritable backup behind.
+            try
+            {
+                FileAttributes attributes = File.GetAttributes(target);
+                if ((attributes & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(target, attributes & ~FileAttributes.ReadOnly);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+
             return target;
         }
 
@@ -95,7 +118,7 @@ namespace MbtlTitleUnlocker
         {
             string name = Path.GetFileName(backupPath);   // keep ".bak_" style dots
             System.Text.RegularExpressions.Match match =
-                System.Text.RegularExpressions.Regex.Match(name, @"_(\d{8}_\d{6})$");
+                System.Text.RegularExpressions.Regex.Match(name, @"_(\d{8}_\d{6})(_\d+)?$");
             DateTime parsed;
             if (match.Success && DateTime.TryParseExact(match.Groups[1].Value, "yyyyMMdd_HHmmss",
                     CultureInfo.InvariantCulture, DateTimeStyles.None, out parsed))

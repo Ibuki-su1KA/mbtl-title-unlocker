@@ -82,14 +82,22 @@ namespace MbtlTitleUnlocker
             return plan;
         }
 
+        /// <summary>
+        /// Address check: a counter must live inside its own character record. Slots past the
+        /// end of the 2048 byte record would land in the next character's data, so they are
+        /// refused instead of being written.
+        /// </summary>
         private bool TryRead(SaveFile save, int character, int slot, out int value)
         {
             long offset = AchievementTable.SlotOffset(character, slot);
-            if (offset < 0 || offset + 1 >= save.Plain.Length || offset < AchievementTable.RecordStart(character))
-            {
-                value = 0;
-                return false;
-            }
+            long firstSlot = AchievementTable.RecordStart(character) + AchievementTable.SlotBaseOffset;
+            long recordEnd = AchievementTable.RecordEnd(character);
+
+            value = 0;
+            if (offset < firstSlot || offset + 2 > recordEnd) return false;
+            if (offset + 2 > save.Plain.Length) return false;
+            if (recordEnd > save.Plain.Length) return false;
+
             value = Bytes.ReadU16BE(save.Plain, offset);
             return true;
         }
@@ -100,7 +108,11 @@ namespace MbtlTitleUnlocker
                 Bytes.WriteU16BE(save.Plain, patch.Offset, patch.Target);
         }
 
-        /// <summary>Reads every changed field back and reports the fields that did not stick.</summary>
+        /// <summary>
+        /// Reads every changed field back and reports the fields that did not land on exactly
+        /// the intended value. Equality (not ">=") matters: a field written too high would
+        /// still satisfy "at least the target" while being wrong.
+        /// </summary>
         public List<FieldPatch> Verify(SaveFile save)
         {
             List<FieldPatch> failed = new List<FieldPatch>();
@@ -108,7 +120,7 @@ namespace MbtlTitleUnlocker
             {
                 long offset = patch.Offset;
                 if (offset + 1 >= save.Plain.Length) { failed.Add(patch); continue; }
-                if (Bytes.ReadU16BE(save.Plain, offset) < patch.Target) failed.Add(patch);
+                if (Bytes.ReadU16BE(save.Plain, offset) != patch.Target) failed.Add(patch);
             }
             return failed;
         }

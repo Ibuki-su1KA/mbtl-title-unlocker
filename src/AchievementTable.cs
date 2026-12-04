@@ -42,6 +42,13 @@ namespace MbtlTitleUnlocker
         public const int MaxCharacter = 22;
         public const int MaxSlot = 1023;
 
+        /// <summary>
+        /// Highest slot number whose two bytes still fit inside one 2048 byte character
+        /// record: (4 * 512 - 0x108) / 2 = 892. The game's numbering goes to 1023, but a
+        /// counter above this would spill into the next character's record, so it is refused.
+        /// </summary>
+        public const int MaxSlotInRecord = (PagesPerCharacter * PageSize - SlotBaseOffset) / 2;
+
         // Slots 131..134 hold the per difficulty COM rating accomplishments.
         // Slot 130 (the "COM rating" itself) is recomputed by the game and cannot be faked.
         public const int ComRatingFirstSlot = 131;
@@ -66,6 +73,8 @@ namespace MbtlTitleUnlocker
         /// <summary>
         /// Loads "character,slot,count" rows. Blank lines, "#" comments and a header row are
         /// ignored. Duplicated (character, slot) pairs keep the largest count.
+        /// Fields are split with quote handling, so a quoted field that contains a comma
+        /// stays one field (and therefore gets skipped instead of being misread as numbers).
         /// </summary>
         public static List<SlotEntry> Load(string path)
         {
@@ -80,15 +89,15 @@ namespace MbtlTitleUnlocker
                 string line = lines[lineNumber].Trim();
                 if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal)) continue;
 
-                string[] parts = line.Split(',');
-                if (parts.Length < 3) continue;
+                List<string> parts = SplitCsvLine(line);
+                if (parts.Count < 3) continue;
 
                 int character, slot, count;
-                if (!int.TryParse(parts[0].Trim().Trim('"'), NumberStyles.Integer, CultureInfo.InvariantCulture, out character) ||
-                    !int.TryParse(parts[1].Trim().Trim('"'), NumberStyles.Integer, CultureInfo.InvariantCulture, out slot) ||
-                    !int.TryParse(parts[2].Trim().Trim('"'), NumberStyles.Integer, CultureInfo.InvariantCulture, out count))
+                if (!int.TryParse(parts[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out character) ||
+                    !int.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out slot) ||
+                    !int.TryParse(parts[2].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out count))
                 {
-                    continue; // header row or junk
+                    continue; // header row, quoted text or junk
                 }
 
                 if (character < 0 || character > MaxCharacter) continue;
@@ -114,6 +123,33 @@ namespace MbtlTitleUnlocker
             List<SlotEntry> result = new List<SlotEntry>(order.Count);
             foreach (string key in order) result.Add(byKey[key]);
             return result;
+        }
+
+        /// <summary>Minimal CSV split: double quotes group a field, "" inside quotes is a literal quote.</summary>
+        private static List<string> SplitCsvLine(string line)
+        {
+            List<string> fields = new List<string>();
+            System.Text.StringBuilder current = new System.Text.StringBuilder();
+            bool inQuotes = false;
+
+            for (int i = 0; i < line.Length; i++)
+            {
+                char c = line[i];
+                if (inQuotes)
+                {
+                    if (c == '"')
+                    {
+                        if (i + 1 < line.Length && line[i + 1] == '"') { current.Append('"'); i++; }
+                        else inQuotes = false;
+                    }
+                    else current.Append(c);
+                }
+                else if (c == '"') inQuotes = true;
+                else if (c == ',') { fields.Add(current.ToString()); current.Length = 0; }
+                else current.Append(c);
+            }
+            fields.Add(current.ToString());
+            return fields;
         }
     }
 }
