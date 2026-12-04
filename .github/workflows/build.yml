@@ -22,6 +22,26 @@ jobs:
       # This is the job that has to stay green: it proves a clean checkout builds with the
       # compiler that ships with Windows and that the whole offline suite passes.
       # Shipping is release.yml's job, so no artifact upload here.
+      #
+      # The run block surfaces the failure as a workflow annotation: that is the only part of
+      # a failed run that is readable without admin rights, which makes CI debuggable.
       - name: Test
         shell: pwsh
-        run: .\tests\Run-Tests.ps1 -SkipBuild
+        run: |
+          try {
+            .\tests\Run-Tests.ps1 -SkipBuild
+            if ($LASTEXITCODE -ne 0) { throw "Run-Tests.ps1 exited with $LASTEXITCODE" }
+          }
+          catch {
+            Write-Host "::error title=Test failed::$($_.Exception.Message)"
+            Write-Host "--- powershell ---"
+            Write-Host ($PSVersionTable.PSVersion.ToString())
+            Write-Host "--- stack ---"
+            Write-Host ($_.ScriptStackTrace)
+            Write-Host "--- inner ---"
+            Write-Host ($_.Exception.ToString())
+            Write-Host "--- files ---"
+            Get-ChildItem . -Force | Select-Object -ExpandProperty Name
+            Get-ChildItem .\bin -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+            exit 1
+          }
