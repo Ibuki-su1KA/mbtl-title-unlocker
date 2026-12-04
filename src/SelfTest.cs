@@ -1004,9 +1004,22 @@ namespace MbtlTitleUnlocker
             string first = Backup.Create(path, backupDirectory, "bak");
             string second = Backup.Create(path, backupDirectory, "bak");
 
-            Check("latest prefers the second same-second backup", Backup.Latest(path, backupDirectory, false) == second);
+            // Contract level on purpose: two calls may or may not land in the same second,
+            // and a slow runner must not turn that into a failure. The ordering property has
+            // to hold either way (timestamp first, edition suffix as the tie breaker).
+            Check("the second backup counts as newer", Backup.CompareNewer(second, first));
+            Check("the ordering is antisymmetric", !Backup.CompareNewer(first, second));
+            Check("latest prefers the second backup", Backup.Latest(path, backupDirectory, false) == second);
             Check("latest is not the first one", Backup.Latest(path, backupDirectory, false) != first);
-            Check("edition numbers are ordered", Backup.EditionOf(second) > Backup.EditionOf(first));
+
+            // Deterministic collision: occupy the exact name the next backup would take, so the
+            // edition suffix logic is exercised no matter how fast the machine is.
+            string occupied = Backup.PreviewTarget(path, backupDirectory, "bak");
+            File.WriteAllBytes(occupied, new byte[0]);
+            string resolved = Backup.Create(path, backupDirectory, "bak");
+            Check("a taken backup name is not overwritten",
+                File.Exists(occupied) && new FileInfo(occupied).Length == 0);
+            Check("the collision is resolved with a new name", resolved != occupied && File.Exists(resolved));
         }
 
         /// <summary>A table mixing valid and out of range rows must not look like a corrupt save.</summary>
