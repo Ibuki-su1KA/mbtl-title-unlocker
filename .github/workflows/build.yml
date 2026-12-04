@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -16,17 +19,9 @@ jobs:
         shell: pwsh
         run: .\build.ps1
 
+      # This is the job that has to stay green: it proves a clean checkout builds with the
+      # compiler that ships with Windows and that the whole offline suite passes.
+      # Shipping is release.yml's job, so no artifact upload here.
       - name: Test
         shell: pwsh
         run: .\tests\Run-Tests.ps1 -SkipBuild
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: MBTLSave-${{ github.sha }}
-          path: |
-            bin/MBTLSave.exe
-            Unlock-Titles.cmd
-            scripts/*.ps1
-            data/achievement-slots.csv
-          if-no-files-found: error

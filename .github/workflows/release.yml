@@ -26,12 +26,16 @@ jobs:
       - name: Stage release folder
         shell: pwsh
         run: |
+          # The launcher looks for bin\MBTLSave.exe, so the exe must stay in a bin folder.
           $stage = 'stage\mbtl-title-unlocker'
-          New-Item -ItemType Directory -Force $stage | Out-Null
-          Copy-Item bin\MBTLSave.exe $stage -Force
+          New-Item -ItemType Directory -Force "$stage\bin" | Out-Null
+          Copy-Item bin\MBTLSave.exe "$stage\bin" -Force
           Copy-Item Unlock-Titles.cmd, README.md, LICENSE, CHANGELOG.md $stage -Force
           Copy-Item scripts, data, docs -Destination $stage -Recurse -Force
-          Compress-Archive -Path "$stage\*" -DestinationPath "mbtl-title-unlocker-${{ github.ref_name }}.zip" -Force
+          $zip = "mbtl-title-unlocker-${{ github.ref_name }}.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+          if (-not (Test-Path $zip)) { throw "release zip was not created" }
+          "packaged $zip ($((Get-Item $zip).Length) bytes)"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
