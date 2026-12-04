@@ -143,7 +143,9 @@ namespace MbtlTitleUnlocker
             }
 
             Console.WriteLine();
-            Console.WriteLine("done. Start the game and check the title / achievement lists.");
+            Console.WriteLine("done. Start the game and enter a SINGLE PLAY match once - titles are granted by");
+            Console.WriteLine("      a runtime check, so browsing the gallery from the main menu shows nothing");
+            Console.WriteLine("      until that match happens. Then check the title / achievement lists.");
             Console.WriteLine("note: titles are granted by the game at runtime, so a few conditions that are");
             Console.WriteLine("      recomputed on load (achievement rate, COM rank 130) may still be short.");
             WarnIfLowConfidence(save);

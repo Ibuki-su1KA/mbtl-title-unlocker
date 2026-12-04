@@ -72,7 +72,13 @@ backup      : C:\Users\你\AppData\Local\MbtlTitleUnlocker\backups\_savedata1.da
 verify      : 578 of 578 counters readable at target value
 ```
 
-4. 启动游戏，进 **收藏 / 称号** 看结果。满意的话把 Steam Cloud 重新打开即可。
+4. 启动游戏 → **先进入「单人游戏 / SINGLE PLAY」对局一次**（进模式即可，不用真打完），
+   让游戏重新判定并发放奖项；之后再去 **收藏 / 称号** 查看，称号会在这一步出现在列表里。
+
+   > 直接站在主菜单翻「收藏」是看不到的：称号是**运行时事件发放**，不是读档时按文件内容直接展开的。
+   > 所以「进一次单人模式」这一步不能跳过。
+
+   满意的话把 Steam Cloud 重新打开即可。
 
 > 想先确认会改什么，用菜单 `2)` 预览（`--dry-run`，不写盘）；想看当前进度用 `3)`。
 
@@ -149,6 +155,9 @@ verify      : 578 of 578 counters readable at target value
 记录内 `0x108` 起是**大端 u16** 槽位数组，索引是游戏成就表里的 `savedataSlot - 1`。
 一条记录 2048 字节，所以物理上最多 892 个槽位；超出的一律判为越界（否则会写进下一个角色的记录）。
 
+> 顺带解释一个常见困惑：读档本身**不会**把称号列表展开。计数器达标后，游戏要在**运行时判定**时才发奖，
+> 所以改完必须进一次单人游戏对局，称号才会出现（见[快速开始](#快速开始)第 4 步）。
+
 完整推导过程、验证记录和仍未闭合的细节见 **[docs/SAVEFORMAT.md](docs/SAVEFORMAT.md)**。
 
 ## 已知限制
@@ -174,8 +183,13 @@ verify      : 578 of 578 counters readable at target value
 ## 常见问题
 
 **Q: 改完进游戏称号没变？**
-先确认存档路径对不对（多份安装时程序会自动选最新的，也会打印出来），以及 Steam Cloud 是否已经关掉。
-再不行用菜单 `4)` 还原备份后到 Issues 反馈，附上 `unlock --dry-run --verbose` 的输出。
+按这个顺序查，绝大多数情况是第 1 条：
+
+1. **有没有进过单人游戏？** 称号是运行时发放的，只站在主菜单翻「收藏」不会展开。
+   进一次「单人游戏 / SINGLE PLAY」对局（进模式就行，打不打完都无所谓），再回去看。
+2. 存档路径对不对？装了多份游戏时程序会自动选时间最新的那份，并把路径打印出来，先核对它。
+3. Steam Cloud 关了吗？云端旧档会在启动时把你改的覆盖回去。
+4. 还不行：菜单 `4)` 还原备份，然后到 Issues 反馈，附上 `unlock --dry-run --verbose` 的输出。
 
 **Q: 会不会把存档改坏？**
 写入流程是「解密 → 校验文件头 → 改字段 → 加密 → 备份 → 写盘 → 重新读回解密比对」，
@@ -259,6 +273,9 @@ recomputes on load, e.g. COM rank, so they need real play).
 2. Double click `Unlock-Titles.cmd` and pick `1` (the UI is Chinese; `2` is dry run).
 3. The tool finds your save, backs it up to `%LOCALAPPDATA%\MbtlTitleUnlocker\backups`,
    writes the changes and verifies them by re-reading the file.
+4. Start the game and **enter a SINGLE PLAY match once**. Titles are granted by a runtime check,
+   not expanded when the save is loaded, so browsing Gallery right from the main menu shows nothing.
+   After that match, check Gallery / Titles.
 
 Command line (after `build.ps1`):
 

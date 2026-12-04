@@ -106,7 +106,9 @@ function Invoke-Unlock {
     if ($code -eq 0) {
         if ($Preview) { Write-Host '预览完成：上面列出会修改的数量，存档没有改动。' -ForegroundColor Green }
         else {
-            Write-Host '完成。启动游戏后进「收藏 / 称号」查看结果。' -ForegroundColor Green
+            Write-Host '完成。接下来：启动游戏 → 先进「单人游戏 / SINGLE PLAY」打一局（进模式即可），' -ForegroundColor Green
+            Write-Host '      游戏会在这一步重新判定并发放称号 → 再去「收藏 / 称号」查看。' -ForegroundColor Green
+            Write-Host '      直接在主菜单翻收藏是看不到的（称号是运行时发放，不是读档展开）。' -ForegroundColor DarkGray
             Write-Host '如果称号数量没变，用菜单 4) 还原备份，然后到 GitHub Issues 反馈。' -ForegroundColor DarkGray
         }
     }
