@@ -78,6 +78,34 @@ if ($exitCode -ne 0) { throw "csc.exe failed with exit code $exitCode" }
 $artifact = Get-Item -LiteralPath $outputPath
 Write-Host ("built    : {0} ({1:N0} bytes, {2})" -f $artifact.Name, $artifact.Length, $Configuration)
 
+# ---- GUI front end (WinForms, same compiler, no extra dependency) ----------------------
+if ($Output -eq 'bin\MBTLSave.exe') {
+    $guiOutput = Join-Path $root 'bin\MBTLSaveGui.exe'
+    $guiDir = Join-Path $root 'src\Gui'
+    $guiSources = @()
+    if (Test-Path -LiteralPath $guiDir) {
+        $guiSources = @(Get-ChildItem -LiteralPath $guiDir -Filter '*.cs' -File | Sort-Object Name)
+    }
+    if ($guiSources.Count -gt 0) {
+        $guiArgs = @(
+            '/nologo',
+            '/target:exe',
+            '/platform:anycpu',
+            "/out:$guiOutput",
+            '/r:System.Windows.Forms.dll',
+            '/r:System.Drawing.dll'
+        )
+        if ($Configuration -eq 'Release') { $guiArgs += '/optimize+' } else { $guiArgs += '/define:DEBUG /debug+' }
+        # Core sources except the CLI entry point (it has its own Main).
+        $guiArgs += ($sources | Where-Object { $_.Name -ne 'Program.cs' } | ForEach-Object { $_.FullName })
+        $guiArgs += ($guiSources | ForEach-Object { $_.FullName })
+        & $compiler @guiArgs
+        if ($LASTEXITCODE -ne 0) { throw "csc.exe failed on the GUI with exit code $LASTEXITCODE" }
+        $guiArtifact = Get-Item -LiteralPath $guiOutput
+        Write-Host ("built    : {0} ({1:N0} bytes, {2})" -f $guiArtifact.Name, $guiArtifact.Length, $Configuration)
+    }
+}
+
 if ($Test) {
     Write-Host ''
     & $outputPath selftest

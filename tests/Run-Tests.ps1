@@ -64,6 +64,7 @@ if (-not $SkipBuild) {
 }
 
 Assert-True 'binary exists' (Test-Path -LiteralPath $exe)
+Assert-True 'gui binary exists' (Test-Path -LiteralPath (Join-Path $root 'bin\\MBTLSaveGui.exe'))
 
 Write-Host ''
 Write-Host '=== selftest ===' -ForegroundColor Cyan
